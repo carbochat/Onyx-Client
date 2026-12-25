@@ -380,7 +380,7 @@ fn default_mods(onyx: &Path, status: Status) {
     }
 }
 
-pub fn prepare(mc: &Path, onyx: &Path, modern: bool, status: Status) -> Res<Game> {
+pub fn prepare(mc: &Path, onyx: &Path, profile: &str, status: Status) -> Res<Game> {
     let roots = [mc.to_path_buf(), onyx.to_path_buf()];
     let natives = onyx.join("natives").join("1.8.9");
     let _ = fs::remove_dir_all(&natives);
@@ -398,12 +398,13 @@ pub fn prepare(mc: &Path, onyx: &Path, modern: bool, status: Status) -> Res<Game
         client["size"].as_u64(),
     )?;
 
-    status(if modern { "Configuro Ornithe…" } else { "Configuro Legacy Fabric…" });
+    status(&format!("Configuro il profilo {profile}…"));
+    let modern = profile == "ornithe";
     let empty = serde_json::json!({ "libraries": [] });
-    let loaded = if modern {
-        ornithe_profile(onyx)
-    } else {
-        fabric_profile(onyx).map(|p| (p, empty.clone()))
+    let loaded = match profile {
+        "ornithe" => ornithe_profile(onyx),
+        "legacy" => fabric_profile(onyx).map(|p| (p, empty.clone())),
+        _ => Ok((serde_json::json!({ "mainClass": meta["mainClass"], "libraries": [] }), empty.clone())),
     };
     let (fabric, upgrades) = loaded.unwrap_or_else(|e| {
         warn("loader", &format!("non disponibile, avvio senza mod: {e}"));
@@ -423,7 +424,7 @@ pub fn prepare(mc: &Path, onyx: &Path, modern: bool, status: Status) -> Res<Game
     if modern {
         preset_mods(onyx, status);
         deps::check(&onyx.join("mods"), &onyx.join("autodisabled.txt"));
-    } else {
+    } else if profile == "legacy" {
         default_mods(onyx, status);
         deps::check(&onyx.join("mods-legacy"), &onyx.join("autodisabled-legacy.txt"));
     }

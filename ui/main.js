@@ -177,3 +177,4 @@ $("go-offline").addEventListener("click", () => play(true));
 $("retry").addEventListener("click", () => play());
 
 attempt(showAccount);
+window.__TAURI__.app.getVersion().then((v) => ($("version").textContent = `v${v}`));

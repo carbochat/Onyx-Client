@@ -7,13 +7,13 @@ mod install;
 mod java;
 mod preset;
 mod util;
+mod watch;
 
 use files::Kind;
 use std::{
     env, fs,
     path::PathBuf,
-    process::{Command, Stdio},
-    thread,
+    process::Command,
     time::Duration,
 };
 use tauri::{AppHandle, Emitter};
@@ -56,80 +56,80 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
         auth::Session { name: nick.into(), uuid: "0".repeat(32), token: "0".into() }
     };
 
-    let modern = install::is_modern(&java_mode, &onyx);
-    // La cache di remapping non è condivisibile tra Ornithe e Legacy Fabric.
-    let profile = if modern { "ornithe" } else { "legacy" };
-    let last = onyx.join("profile.txt");
-    if fs::read_to_string(&last).unwrap_or_default() != profile {
-        let _ = fs::remove_dir_all(onyx.join(".fabric"));
-        if let Err(e) = fs::write(&last, profile) {
-            warn("avvio", &err("Impossibile scrivere", &last, e));
-        }
-    }
-    let major = if modern { 25 } else { 8 };
-    let java = java::ensure(major, &java_path, &mc, &onyx, &status)?;
-    let game = install::prepare(&mc, &onyx, modern, &status)?;
-    status("Avvio Minecraft…");
-    let log_path = logs.join("latest.log");
-    let output = fs::File::create(&log_path).map_err(|e| err("Impossibile creare", &log_path, e))?;
-    let log_err = output.try_clone().map_err(|e| err("Impossibile aprire", &log_path, e))?;
-    let classpath = env::join_paths(&game.classpath).map_err(|e| format!("Classpath non valido: {e}"))?;
-
-    log("avvio", &format!("java={} mainClass={} profilo={profile}", java.display(), game.main_class));
-    // Ogni argomento è passato separatamente: gli spazi nei percorsi non richiedono virgolette.
-    let mut cmd = Command::new(&java);
-    cmd.env_remove("JAVA_TOOL_OPTIONS").env_remove("_JAVA_OPTIONS").env_remove("JDK_JAVA_OPTIONS");
-    cmd.args([
-        "-Xms1G".to_string(),
-        format!("-Xmx{}G", ram.clamp(2, 8)),
-        "-XX:+UseG1GC".into(),
-        "-XX:MaxGCPauseMillis=32".into(),
-        "-XX:+ParallelRefProcEnabled".into(),
-        "-XX:+DisableExplicitGC".into(),
-    ])
-    .args(&game.jvm_args)
-    .args(modern.then_some("--enable-native-access=ALL-UNNAMED"))
-    .args((!modern).then(|| format!("-Dfabric.modsFolder={}", onyx.join("mods-legacy").display())))
-    .arg(format!("-Djava.library.path={}", game.natives.display()))
-    .arg("-cp")
-    .arg(classpath)
-    .arg(&game.main_class)
-    .args(&game.game_args)
-    .args(["--username", &session.name, "--version", "1.8.9", "--assetIndex", "1.8"])
-    .args(["--uuid", &session.uuid, "--accessToken", &session.token])
-    .args(["--userProperties", "{}", "--userType", if online { "msa" } else { "legacy" }])
-    .arg("--gameDir")
-    .arg(&onyx)
-    .arg("--assetsDir")
-    .arg(&game.assets)
-    .current_dir(&onyx)
-    .stdin(Stdio::null())
-    .stdout(output)
-    .stderr(log_err);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Java non avviabile ({}): {e}", java.display()))?;
-    for _ in 0..30 {
-        thread::sleep(Duration::from_millis(200));
-        if let Some(exit) = child.try_wait().map_err(|e| e.to_string())? {
-            if !exit.success() {
-                return Err(format!("Minecraft si è chiuso ({exit}). Log: {}", log_path.display()));
+    let first = if install::is_modern(&java_mode, &onyx) { "ornithe" } else { "legacy" };
+    // Se un tentativo non apre la finestra si scende: mod, loader senza mod, vanilla (Java 8).
+    let mut failures = Vec::new();
+    for (profile, with_mods) in [(first, true), (first, false), ("vanilla", false)] {
+        let attempt = || -> Res<()> {
+            // La cache di remapping non è condivisibile tra Ornithe e Legacy Fabric.
+            let last = onyx.join("profile.txt");
+            if fs::read_to_string(&last).unwrap_or_default() != profile {
+                let _ = fs::remove_dir_all(onyx.join(".fabric"));
+                let _ = fs::write(&last, profile);
             }
-            return Ok(with_warnings("Minecraft chiuso"));
+            let major = if profile == "ornithe" { 25 } else { 8 };
+            let java = java::ensure(major, &java_path, &mc, &onyx, &status)?;
+            let game = install::prepare(&mc, &onyx, profile, &status)?;
+            let classpath = env::join_paths(&game.classpath).map_err(|e| format!("Classpath non valido: {e}"))?;
+            log("avvio", &format!("profilo={profile} mod={with_mods} java={} mainClass={}", java.display(), game.main_class));
+            let mods_dir = match (with_mods, profile) {
+                (false, _) => Some(onyx.join("mods-none")),
+                (true, "legacy") => Some(onyx.join("mods-legacy")),
+                _ => None,
+            };
+            let mut cmd = Command::new(&java);
+            cmd.env_remove("JAVA_TOOL_OPTIONS").env_remove("_JAVA_OPTIONS").env_remove("JDK_JAVA_OPTIONS");
+            cmd.args([
+                "-Xms512M".to_string(),
+                format!("-Xmx{}G", ram.clamp(2, 8)),
+                "-XX:+UseG1GC".into(),
+                "-XX:MaxGCPauseMillis=32".into(),
+                "-XX:+ParallelRefProcEnabled".into(),
+                "-XX:+DisableExplicitGC".into(),
+            ])
+            .args(&game.jvm_args)
+            .args((profile == "ornithe").then_some("--enable-native-access=ALL-UNNAMED"))
+            .args(mods_dir.filter(|_| profile != "vanilla").map(|d| format!("-Dfabric.modsFolder={}", d.display())))
+            .arg(format!("-Djava.library.path={}", game.natives.display()))
+            .arg("-cp")
+            .arg(classpath)
+            .arg(&game.main_class)
+            .args(&game.game_args)
+            .args(["--username", &session.name, "--version", "1.8.9", "--assetIndex", "1.8"])
+            .args(["--uuid", &session.uuid, "--accessToken", &session.token])
+            .args(["--userProperties", "{}", "--userType", if online { "msa" } else { "legacy" }])
+            .arg("--gameDir")
+            .arg(&onyx)
+            .arg("--assetsDir")
+            .arg(&game.assets)
+            .current_dir(&onyx);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            status("Avvio Java, attendo la finestra di Minecraft…");
+            // logs/latest.log è di log4j: l'output del processo va in un file separato.
+            let output = logs.join(format!("game-{profile}{}.log", if with_mods { "-mod" } else { "" }));
+            watch::run(&mut cmd, &output, Duration::from_secs(180), Duration::from_secs(8))
+        };
+        match attempt() {
+            Ok(()) => {
+                let note = match (profile, with_mods) {
+                    ("vanilla", _) => " in vanilla, senza mod",
+                    (_, false) => " senza mod",
+                    _ => "",
+                };
+                let why = failures.first().map(|f| format!(". Motivo: {f}")).unwrap_or_default();
+                return Ok(format!("{}{why}", with_warnings(&format!("Minecraft aperto{note}"))));
+            }
+            Err(e) => {
+                warn("avvio", &format!("tentativo {profile} (mod={with_mods}) fallito: {e}"));
+                failures.push(e);
+            }
         }
     }
-    thread::spawn(move || match child.wait() {
-        Ok(s) if !s.success() => log("gioco", &format!("chiuso con {s}")),
-        Err(e) => log("gioco", &e.to_string()),
-        _ => {}
-    });
-    Ok(with_warnings("Minecraft avviato"))
+    Err(format!("Minecraft non si è aperto. {} Log in {}", failures.join(" | "), logs.display()))
 }
 
 fn with_warnings(message: &str) -> String {

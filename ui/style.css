@@ -38,3 +38,16 @@ li button.confirm,#status.err{color:#f87171}
 body.drag #files-view{border:1px dashed var(--accent)}
 #alert{display:flex;flex-wrap:wrap;gap:8px;padding:10px;border:1px solid #a16207;border-radius:8px}
 #alert span{flex-basis:100%;overflow-wrap:anywhere}
+
+/* Layout desktop */
+body{display:grid;grid-template:"head main" auto "nav main" 1fr "nav alert" auto "nav play" auto "nav status" auto/220px 1fr;gap:14px 24px;padding:0 24px 16px 0;background:radial-gradient(900px 500px at 80% -10%,#23232a,var(--bg))}
+header,nav{background:var(--card);border-right:1px solid var(--line);margin-bottom:-16px}
+header{grid-area:head;flex-wrap:wrap;padding:24px 20px 12px}
+header small{color:var(--muted);width:100%}
+nav{grid-area:nav;flex-direction:column;border-bottom:0;padding:0 12px}
+nav button{text-align:left;padding:12px 16px;border:0;border-radius:8px;font-size:15px}
+nav button[aria-selected=true]{background:var(--line)}
+main{grid-area:main;margin-top:24px;padding:28px;gap:12px;background:rgba(18,18,22,.85)}
+#alert{grid-area:alert}
+#play{grid-area:play;justify-self:center;width:min(420px,100%);padding:20px;font-size:22px}
+#status{grid-area:status;height:56px;text-align:center}
