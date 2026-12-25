@@ -11,13 +11,39 @@
   <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 3 57 18v28L32 61 7 46V18Z" fill="#121216"/><path d="M32 3 57 18 32 30 7 18Z" fill="#e4e4e7"/><path d="M32 30v31L7 46V18Z" fill="#3f3f46"/><path d="M32 30 57 18v28L32 61Z" fill="#23232a"/></svg>
   <h1>Onyx Client</h1>
 </header>
-<main>
-  <label for="nick">Nickname</label>
-  <input id="nick" value="Noah" maxlength="16" spellcheck="false">
+<nav role="tablist">
+  <button role="tab" data-tab="play" aria-selected="true">Gioca</button>
+  <button role="tab" data-tab="mods" aria-selected="false">Mod</button>
+  <button role="tab" data-tab="packs" aria-selected="false">Texture</button>
+</nav>
+<main id="play-view">
+  <div class="seg">
+    <label><input type="radio" name="mode" value="offline" checked>Offline</label>
+    <label><input type="radio" name="mode" value="microsoft">Microsoft</label>
+  </div>
+  <div id="offline">
+    <label for="nick">Nickname</label>
+    <input id="nick" value="Noah" maxlength="16" spellcheck="false">
+  </div>
+  <div id="microsoft" hidden>
+    <span id="who">Nessun account</span>
+    <button id="login" class="small">Accedi</button>
+  </div>
+  <p id="code" hidden></p>
   <label for="ram">RAM <output id="ramv">4 GB</output></label>
   <input id="ram" type="range" min="2" max="8" value="4">
+  <label for="javamode">Java</label>
+  <select id="javamode">
+    <option value="auto">Java: Auto (8/25)</option>
+    <option value="8">Java 8 · Legacy Fabric</option>
+    <option value="25">Java 25 · Ornithe</option>
+  </select>
   <label for="java">Percorso Java (opzionale)</label>
   <input id="java" placeholder="Rilevamento automatico" spellcheck="false">
+</main>
+<main id="files-view" hidden>
+  <div class="bar"><span id="hint"></span><button id="add" class="small">Aggiungi</button></div>
+  <ul id="list"></ul>
 </main>
 <button id="play">GIOCA 1.8.9</button>
 <p id="status" role="status">Pronto</p>

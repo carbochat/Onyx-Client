@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Onyx Client",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "identifier": "com.onyx.client",
   "build": { "frontendDist": "../ui" },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "title": "Onyx Client", "width": 420, "height": 560, "resizable": false, "center": true }],
+    "windows": [{ "title": "Onyx Client", "width": 460, "height": 640, "resizable": false, "center": true }],
     "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost" }
   },
   "bundle": {

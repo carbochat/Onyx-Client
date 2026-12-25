@@ -13,6 +13,8 @@ jobs:
           workspaces: src-tauri
       - run: cargo install tauri-cli --version "^2" --locked
       - run: cargo tauri build --bundles nsis
+        env:
+          ONYX_MS_CLIENT_ID: ${{ vars.ONYX_MS_CLIENT_ID }}
         working-directory: src-tauri
       - uses: actions/upload-artifact@v4
         with:
