@@ -117,6 +117,12 @@ fn client_id() -> Res<String> {
 
 /// Corpo JSON anche per le risposte di errore.
 fn body(r: Result<ureq::Response, ureq::Error>) -> Res<(u16, Value)> {
+    // Solo URL e codice: il corpo può contenere token.
+    if let Err(ureq::Error::Status(code, r)) = &r {
+        if !r.get_url().ends_with("/token") {
+            log("auth", &format!("{} -> HTTP {code}", r.get_url()));
+        }
+    }
     match r {
         Ok(r) => Ok((r.status(), r.into_json().map_err(|e| e.to_string())?)),
         Err(ureq::Error::Status(code, r)) => Ok((code, r.into_json().unwrap_or(Value::Null))),
@@ -213,11 +219,19 @@ pub fn device_login(show: impl Fn(&str, &str)) -> Res<String> {
     let end = Instant::now() + Duration::from_secs(d["expires_in"].as_u64().unwrap_or(900));
     while Instant::now() < end {
         thread::sleep(Duration::from_secs(wait));
-        let (code, t) = body(agent().post(&format!("{OAUTH}/token")).send_form(&[
+        let response = body(agent().post(&format!("{OAUTH}/token")).send_form(&[
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ("client_id", &id),
             ("device_code", &device),
-        ]))?;
+        ]));
+        // Un errore di rete non annulla il codice: si riprova.
+        let (code, t) = match response {
+            Ok(r) => r,
+            Err(e) => {
+                log("auth", &e);
+                continue;
+            }
+        };
         if code == 200 {
             return Ok(minecraft(&t)?.name);
         }

@@ -1,10 +1,22 @@
 use crate::{install::Status, util::*};
+use serde_json::Value;
 use std::{
     env, fs,
     path::{Path, PathBuf},
 };
 
-const EXE: &str = if cfg!(windows) { "javaw.exe" } else { "java" };
+const EXE: &str = if cfg!(windows) { "java.exe" } else { "java" };
+
+/// Su Windows preferisce javaw.exe (senza console).
+fn launcher(home: &Path) -> Option<PathBuf> {
+    let bin = home.join("bin");
+    let java = bin.join(EXE);
+    if !java.is_file() {
+        return None;
+    }
+    let javaw = bin.join("javaw.exe");
+    Some(if cfg!(windows) && javaw.is_file() { javaw } else { java })
+}
 
 /// Versione principale dal file `release`; None se assente o a 32 bit.
 fn major(home: &Path) -> Option<u32> {
@@ -17,25 +29,80 @@ fn major(home: &Path) -> Option<u32> {
     version.strip_prefix("1.").unwrap_or(version).split(['.', '-', '+']).next()?.parse().ok()
 }
 
-fn system(ver: u32, mc: &Path) -> Option<PathBuf> {
-    let mut homes: Vec<PathBuf> = env::var_os("JAVA_HOME").map(PathBuf::from).into_iter().collect();
+/// Cartelle fino a `depth` livelli che contengono bin/java.
+fn homes(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+    if launcher(dir).is_some() {
+        out.push(dir.to_path_buf());
+    } else if depth > 0 {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entry.path().is_dir() {
+                homes(&entry.path(), depth - 1, out);
+            }
+        }
+    }
+}
+
+fn find(ver: u32, mc: &Path, onyx: &Path) -> Option<PathBuf> {
+    let mut found = Vec::new();
+    for dir in ["runtimes", "runtime"] {
+        homes(&onyx.join(dir), 3, &mut found);
+    }
+    if let Some(p) = env::var_os("JAVA_HOME") {
+        homes(Path::new(&p), 0, &mut found);
+    }
     for var in ["ProgramFiles", "ProgramW6432"] {
         if let Some(pf) = env::var_os(var).map(PathBuf::from) {
             for vendor in ["Eclipse Adoptium", "Java", "Zulu", "Microsoft"] {
-                homes.extend(fs::read_dir(pf.join(vendor)).into_iter().flatten().flatten().map(|e| e.path()));
+                homes(&pf.join(vendor), 1, &mut found);
             }
         }
     }
     // Runtime del launcher ufficiale.
     let component = if ver == 8 { "jre-legacy" } else { "java-runtime-epsilon" };
-    homes.push(mc.join("runtime").join(component).join("windows-x64").join(component));
+    homes(&mc.join("runtime").join(component), 2, &mut found);
     if let Some(path) = env::var_os("PATH") {
-        homes.extend(env::split_paths(&path).filter_map(|p| p.parent().map(Path::to_path_buf)));
+        found.extend(env::split_paths(&path).filter_map(|p| p.parent().map(Path::to_path_buf)));
     }
-    homes
-        .into_iter()
-        .find(|h| major(h) == Some(ver) && h.join("bin").join(EXE).is_file())
-        .map(|h| h.join("bin").join(EXE))
+    found.iter().find(|h| major(h) == Some(ver)).and_then(|h| launcher(h))
+}
+
+type Package = (String, Option<String>);
+
+fn adoptium(v: &Value, pointer: &str) -> Option<Package> {
+    let p = v.pointer(pointer)?;
+    Some((p["link"].as_str()?.into(), p["checksum"].as_str().map(String::from)))
+}
+
+/// Fonti in ordine di preferenza; ognuna è interrogata solo se le precedenti falliscono.
+fn source(index: usize, ver: u32) -> Res<Option<Package>> {
+    let api = "https://api.adoptium.net/v3";
+    let query = "architecture=x64&image_type=jre&os=windows&vendor=eclipse";
+    Ok(match index {
+        0 => adoptium(&get_json(&format!("{api}/assets/latest/{ver}/hotspot?{query}"))?, "/0/binary/package"),
+        1 => adoptium(
+            &get_json(&format!("{api}/assets/feature_releases/{ver}/ga?{query}&page_size=1"))?,
+            "/0/binaries/0/package",
+        ),
+        2 => Some((format!("{api}/binary/latest/{ver}/ga/windows/x64/jre/hotspot/normal/eclipse"), None)),
+        3 => get_json(&format!(
+            "https://api.azul.com/metadata/v1/zulu/packages/?java_version={ver}&os=windows&arch=x64&archive_type=zip&java_package_type=jre&javafx_bundled=false&release_status=ga&availability_types=CA&latest=true&page_size=1"
+        ))?[0]["download_url"]
+            .as_str()
+            .map(|u| (u.into(), None)),
+        // Microsoft non pubblica OpenJDK 8.
+        4 => (ver > 8).then(|| (format!("https://aka.ms/download-jdk/microsoft-jdk-{ver}-windows-x64.zip"), None)),
+        _ => get_json(&format!("https://api.github.com/repos/adoptium/temurin{ver}-binaries/releases/latest"))?["assets"]
+            .as_array()
+            .and_then(|a| {
+                a.iter().find(|x| {
+                    x["name"].as_str().is_some_and(|n| n.contains("jre_x64_windows_hotspot") && n.ends_with(".zip"))
+                })
+            })
+            .and_then(|x| {
+                let digest = x["digest"].as_str().and_then(|d| d.strip_prefix("sha256:"));
+                Some((x["browser_download_url"].as_str()?.into(), digest.map(String::from)))
+            }),
+    })
 }
 
 fn unzip(archive: &Path, dest: &Path) -> Res<()> {
@@ -43,58 +110,67 @@ fn unzip(archive: &Path, dest: &Path) -> Res<()> {
     let mut zip = zip::ZipArchive::new(file).map_err(|e| err("Archivio Java corrotto", archive, e))?;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| err("Archivio Java corrotto", archive, e))?;
-        // Rimuove la cartella radice "jdk…-jre"; enclosed_name blocca le risalite.
-        let Some(rel) = entry.enclosed_name().map(|p| p.components().skip(1).collect::<PathBuf>()) else { continue };
-        if entry.is_dir() || rel.as_os_str().is_empty() {
+        // enclosed_name blocca le risalite di percorso.
+        let Some(rel) = entry.enclosed_name() else { continue };
+        let out = dest.join(rel);
+        if entry.is_dir() {
+            mkdir(&out)?;
             continue;
         }
-        let out = dest.join(rel);
         if let Some(dir) = out.parent() {
             mkdir(dir)?;
         }
-        let mut f = fs::File::create(&out).map_err(|e| err("Impossibile scrivere", &out, e))?;
+        let mut f = unlock(|| fs::File::create(&out)).map_err(|e| err("Impossibile scrivere", &out, e))?;
         std::io::copy(&mut entry, &mut f).map_err(|e| err("Impossibile scrivere", &out, e))?;
     }
     Ok(())
 }
 
-/// Percorso manuale, poi `.onyx/runtime/java-<ver>`, poi sistema, poi download Adoptium.
+fn install(ver: u32, package: Package, runtimes: &Path) -> Res<PathBuf> {
+    let archive = runtimes.join(format!("java-{ver}.zip"));
+    let temp = runtimes.join(format!("java-{ver}.tmp"));
+    let home = runtimes.join(format!("java-{ver}"));
+    download(&package.0, &archive, package.1.as_deref())?;
+    let _ = fs::remove_dir_all(&temp);
+    unzip(&archive, &temp)?;
+    // La cartella utile può essere annidata una o due volte.
+    let mut found = Vec::new();
+    homes(&temp, 3, &mut found);
+    let inner = found.first().ok_or("Archivio senza bin/java")?;
+    let _ = fs::remove_dir_all(&home);
+    unlock(|| fs::rename(inner, &home)).map_err(|e| err("Impossibile installare Java in", &home, e))?;
+    let _ = fs::remove_dir_all(&temp);
+    let _ = fs::remove_file(&archive);
+    launcher(&home).ok_or_else(|| "bin/java assente dopo l'estrazione".into())
+}
+
+/// Percorso manuale, poi Java già presente, poi download.
 pub fn ensure(ver: u32, custom: &str, mc: &Path, onyx: &Path, status: Status) -> Res<PathBuf> {
     let custom = custom.trim().trim_matches('"');
     if !custom.is_empty() {
-        let mut p = PathBuf::from(custom);
-        if p.is_dir() {
-            p = if p.join("bin").is_dir() { p.join("bin").join(EXE) } else { p.join(EXE) };
+        let p = PathBuf::from(custom);
+        let found = if p.is_file() { Some(p) } else { launcher(&p).or_else(|| launcher(p.parent()?)) };
+        match found {
+            Some(p) => return Ok(p),
+            None => warn("java", &format!("percorso manuale non valido, uso quello automatico: {custom}")),
         }
-        return if p.is_file() { Ok(p) } else { Err(format!("Java non trovato: {}", p.display())) };
     }
-    let runtime = onyx.join("runtime");
-    let home = runtime.join(format!("java-{ver}"));
-    let exe = home.join("bin").join(EXE);
-    if exe.is_file() {
-        return Ok(exe);
-    }
-    if let Some(p) = system(ver, mc) {
+    if let Some(p) = find(ver, mc, onyx) {
         return Ok(p);
     }
     if !cfg!(all(windows, target_arch = "x86_64")) {
         return Err(format!("Installa Java {ver}: il download automatico è solo per Windows x64"));
     }
-    status(&format!("Scarico Java {ver}…"));
-    let archive = runtime.join(format!("java-{ver}.zip"));
-    let url = format!("https://api.adoptium.net/v3/binary/latest/{ver}/ga/windows/x64/jre/hotspot/normal/eclipse");
-    download(&url, &archive, None)?;
-    status(&format!("Installo Java {ver}…"));
-    // Estrazione in cartella temporanea: un'interruzione non lascia un runtime a metà.
-    let temp = runtime.join(format!("java-{ver}.tmp"));
-    let _ = fs::remove_dir_all(&temp);
-    unzip(&archive, &temp)?;
-    let _ = fs::remove_dir_all(&home);
-    fs::rename(&temp, &home).map_err(|e| err("Impossibile installare Java in", &home, e))?;
-    let _ = fs::remove_file(&archive);
-    if exe.is_file() {
-        Ok(exe)
-    } else {
-        Err(format!("Java {ver} installato ma eseguibile assente: {}", exe.display()))
+    let runtimes = onyx.join("runtimes");
+    mkdir(&runtimes)?;
+    for index in 0..6 {
+        status(&format!("Scarico Java {ver} (fonte {})…", index + 1));
+        let result = source(index, ver).and_then(|p| p.map(|p| install(ver, p, &runtimes)).transpose());
+        match result {
+            Ok(Some(path)) => return Ok(path),
+            Ok(None) => log("java", &format!("fonte {} senza pacchetto per Java {ver}", index + 1)),
+            Err(e) => log("java", &format!("fonte {} fallita: {e}", index + 1)),
+        }
     }
+    Err(format!("Java {ver} non installabile: controlla la rete (dettagli in launcher.log)"))
 }

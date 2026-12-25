@@ -36,3 +36,5 @@ li button.confirm,#status.err{color:#f87171}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 #status{height:40px;overflow:auto;overflow-wrap:anywhere;color:var(--muted);user-select:text}
 body.drag #files-view{border:1px dashed var(--accent)}
+#alert{display:flex;flex-wrap:wrap;gap:8px;padding:10px;border:1px solid #a16207;border-radius:8px}
+#alert span{flex-basis:100%;overflow-wrap:anywhere}

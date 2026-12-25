@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod auth;
+mod deps;
 mod files;
 mod install;
 mod java;
@@ -17,6 +18,7 @@ use std::{
 };
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_dialog::DialogExt;
+use std::sync::atomic::Ordering;
 use util::*;
 
 const OPTIONS: &str = "fancyGraphics:false\nrenderDistance:8\nao:0\nrenderClouds:false\nparticles:2\nenableVsync:false\nmaxFps:260\nuseVbo:true\nfboEnable:true\nmipmapLevels:0\nentityShadows:false\nanaglyph3d:false\n";
@@ -28,18 +30,19 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
     let mc = data_dir()?.join(".minecraft");
     let onyx = onyx_dir()?;
     let logs = onyx.join("logs");
-    files::migrate()?;
-    for d in [&logs, &onyx.join("mods"), &onyx.join("resourcepacks")] {
-        mkdir(d)?;
-    }
+    WARNINGS.store(0, Ordering::Relaxed);
+    files::setup()?;
     let options = onyx.join("options.txt");
     if !options.exists() {
-        fs::write(&options, OPTIONS).map_err(|e| err("Impossibile scrivere", &options, e))?;
+        if let Err(e) = fs::write(&options, OPTIONS) {
+            warn("avvio", &err("Impossibile scrivere", &options, e));
+        }
     }
 
     let session = if online {
         status("Verifico l'account Microsoft…");
-        auth::refresh()?
+        // Il prefisso AUTH: fa proporre alla UI il passaggio a offline.
+        auth::refresh().map_err(|e| format!("AUTH:{e}"))?
     } else {
         let nick = nickname.trim();
         if nick.is_empty() || nick.len() > 16 || !nick.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
@@ -48,7 +51,7 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
         // Offline solo per chi possiede il gioco.
         let installed = mc.join("versions").join("1.8.9").join("1.8.9.jar").is_file();
         if !installed && !auth::Auth::load().owned {
-            return Err("Accedi una volta con Microsoft per scaricare il gioco, poi potrai giocare offline".into());
+            return Err("Per giocare offline serve un accesso Microsoft riuscito almeno una volta, oppure la 1.8.9 installata dal launcher ufficiale".into());
         }
         auth::Session { name: nick.into(), uuid: "0".repeat(32), token: "0".into() }
     };
@@ -59,18 +62,23 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
     let last = onyx.join("profile.txt");
     if fs::read_to_string(&last).unwrap_or_default() != profile {
         let _ = fs::remove_dir_all(onyx.join(".fabric"));
-        fs::write(&last, profile).map_err(|e| err("Impossibile scrivere", &last, e))?;
+        if let Err(e) = fs::write(&last, profile) {
+            warn("avvio", &err("Impossibile scrivere", &last, e));
+        }
     }
     let major = if modern { 25 } else { 8 };
     let java = java::ensure(major, &java_path, &mc, &onyx, &status)?;
     let game = install::prepare(&mc, &onyx, modern, &status)?;
     status("Avvio Minecraft…");
     let log_path = logs.join("latest.log");
-    let log = fs::File::create(&log_path).map_err(|e| err("Impossibile creare", &log_path, e))?;
-    let log_err = log.try_clone().map_err(|e| err("Impossibile aprire", &log_path, e))?;
+    let output = fs::File::create(&log_path).map_err(|e| err("Impossibile creare", &log_path, e))?;
+    let log_err = output.try_clone().map_err(|e| err("Impossibile aprire", &log_path, e))?;
     let classpath = env::join_paths(&game.classpath).map_err(|e| format!("Classpath non valido: {e}"))?;
 
+    log("avvio", &format!("java={} mainClass={} profilo={profile}", java.display(), game.main_class));
+    // Ogni argomento è passato separatamente: gli spazi nei percorsi non richiedono virgolette.
     let mut cmd = Command::new(&java);
+    cmd.env_remove("JAVA_TOOL_OPTIONS").env_remove("_JAVA_OPTIONS").env_remove("JDK_JAVA_OPTIONS");
     cmd.args([
         "-Xms1G".to_string(),
         format!("-Xmx{}G", ram.clamp(2, 8)),
@@ -96,7 +104,7 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
     .arg(&game.assets)
     .current_dir(&onyx)
     .stdin(Stdio::null())
-    .stdout(log)
+    .stdout(output)
     .stderr(log_err);
     #[cfg(windows)]
     {
@@ -113,11 +121,22 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
             if !exit.success() {
                 return Err(format!("Minecraft si è chiuso ({exit}). Log: {}", log_path.display()));
             }
-            return Ok("Minecraft chiuso".into());
+            return Ok(with_warnings("Minecraft chiuso"));
         }
     }
-    thread::spawn(move || child.wait());
-    Ok("Minecraft avviato".into())
+    thread::spawn(move || match child.wait() {
+        Ok(s) if !s.success() => log("gioco", &format!("chiuso con {s}")),
+        Err(e) => log("gioco", &e.to_string()),
+        _ => {}
+    });
+    Ok(with_warnings("Minecraft avviato"))
+}
+
+fn with_warnings(message: &str) -> String {
+    match WARNINGS.load(Ordering::Relaxed) {
+        0 => message.into(),
+        n => format!("{message} ({n} avvisi, vedi launcher.log)"),
+    }
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
@@ -126,7 +145,10 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static
 
 #[tauri::command]
 async fn launch_minecraft(app: AppHandle, online: bool, nickname: String, ram: u32, java_path: String, java_mode: String) -> Res<String> {
-    blocking(move || launch(&app, online, nickname, ram, java_path, java_mode)).await
+    blocking(move || {
+        launch(&app, online, nickname, ram, java_path, java_mode).inspect_err(|e| log("avvio", e))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -141,6 +163,7 @@ async fn ms_login(app: AppHandle) -> Res<String> {
         auth::device_login(|code, url| {
             let _ = app.emit("device-code", (code, url));
         })
+        .inspect_err(|e| log("auth", e))
     })
     .await
 }
@@ -181,7 +204,11 @@ fn delete_file(kind: Kind, name: String) -> Res<()> {
 }
 
 fn main() {
-    let _ = files::migrate();
+    std::panic::set_hook(Box::new(|p| log("panic", &p.to_string())));
+    log("avvio", concat!("Onyx Client ", env!("CARGO_PKG_VERSION")));
+    if let Err(e) = files::setup() {
+        warn("avvio", &e);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![

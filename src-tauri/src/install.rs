@@ -1,4 +1,4 @@
-use crate::{preset, util::*};
+use crate::{deps, preset, util::*};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -145,7 +145,15 @@ fn assets(meta: &Value, mc: &Path, onyx: &Path, status: Status) -> Res<PathBuf> 
     let url = index["url"].as_str().ok_or("assetIndex mancante")?;
     let index_roots = [mc.join("assets"), onyx.join("assets")];
     let index_path = fetch(&index_roots, &format!("indexes/{id}.json"), url, index["sha1"].as_str(), None)?;
-    let index_json = read_json(&index_path)?;
+    let index_json = match read_json(&index_path) {
+        Ok(v) => v,
+        Err(e) => {
+            log("assets", &e);
+            let fresh = index_roots[1].join("indexes").join(format!("{id}.json"));
+            download(url, &fresh, index["sha1"].as_str())?;
+            read_json(&fresh)?
+        }
+    };
     let objects = index_json["objects"].as_object().ok_or("Indice assets non valido")?;
     let list: Vec<(&str, u64)> = objects
         .values()
@@ -182,7 +190,9 @@ fn assets(meta: &Value, mc: &Path, onyx: &Path, status: Status) -> Res<PathBuf> 
                             if !fs::metadata(&official).is_ok_and(|m| m.len() == *size)
                                 || fs::copy(&official, &out).is_err()
                             {
-                                download(&format!("{RESOURCES}/{rel}"), &out, Some(hash))?;
+                                if let Err(e) = download(&format!("{RESOURCES}/{rel}"), &out, Some(hash)) {
+                                    warn("assets", &e);
+                                }
                             }
                         }
                         let n = done.fetch_add(1, Ordering::Relaxed) + 1;
@@ -270,16 +280,14 @@ fn modrinth(project: &str, loaders: &str, mods: &Path, seen: &mut HashSet<String
     if !project.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') || !seen.insert(project.into()) {
         return Ok(());
     }
-    let url = format!("https://api.modrinth.com/v2/project/{project}/version");
-    let response = crate::util::agent()
-        .get(&url)
-        .query("loaders", loaders)
-        .query("game_versions", r#"["1.8.9"]"#)
-        .call();
-    let versions: Value = match response {
-        Ok(r) => r.into_json().map_err(|e| e.to_string())?,
-        Err(ureq::Error::Status(404, _)) => return Ok(()),
-        Err(e) => return Err(e.to_string()),
+    let url = format!(
+        "https://api.modrinth.com/v2/project/{project}/version?loaders={}&game_versions=%5B%221.8.9%22%5D",
+        loaders.replace('[', "%5B").replace(']', "%5D").replace('"', "%22")
+    );
+    let versions: Value = match get_json(&url) {
+        Ok(v) => v,
+        Err(e) if e.ends_with("HTTP 404") => return Ok(()),
+        Err(e) => return Err(e),
     };
     let Some(version) = versions.as_array().and_then(|v| v.first()) else { return Ok(()) };
     let files = version["files"].as_array().ok_or("Risposta Modrinth non valida")?;
@@ -309,14 +317,21 @@ fn preset_mods(onyx: &Path, status: Status) {
     let mut seen: HashSet<String> = preset::PRESET.iter().map(|m| m.id.to_string()).collect();
     seen.extend(preset::EXCLUDED.map(String::from));
     for (i, m) in preset::PRESET.iter().enumerate() {
-        if done.contains(m.id) {
+        let broken = join(&mods, m.file).is_ok_and(|p| p.exists() && !intact(&p));
+        if done.contains(m.id) && !broken {
             continue;
         }
         status(&format!("Preset mod {}/{}: {}", i + 1, preset::PRESET.len(), m.file));
         let Ok(dest) = join(&mods, m.file) else { continue };
+        if dest.exists() && !intact(&dest) {
+            let _ = fs::remove_file(&dest);
+        }
         let present = dest.exists() || mods.join(format!("{}.disabled", m.file)).exists();
-        if !present && download(m.url, &dest, Some(m.hash)).is_err() {
-            continue;
+        if !present {
+            if let Err(e) = download(m.url, &dest, Some(m.hash)) {
+                warn("preset", &e);
+                continue;
+            }
         }
         let mut ok = true;
         if !m.version.is_empty() {
@@ -324,11 +339,17 @@ fn preset_mods(onyx: &Path, status: Status) {
                 Ok(v) => {
                     for dep in v["dependencies"].as_array().into_iter().flatten() {
                         if let (true, Some(id)) = (dep["dependency_type"] == "required", dep["project_id"].as_str()) {
-                            ok &= modrinth(id, r#"["ornithe"]"#, &mods, &mut seen).is_ok();
+                            if let Err(e) = modrinth(id, r#"["ornithe"]"#, &mods, &mut seen) {
+                                warn("preset", &format!("dipendenza {id}: {e}"));
+                                ok = false;
+                            }
                         }
                     }
                 }
-                Err(_) => ok = false,
+                Err(e) => {
+                    warn("preset", &e);
+                    ok = false;
+                }
             }
         }
         if ok {
@@ -348,7 +369,10 @@ fn default_mods(onyx: &Path, status: Status) {
     let mut seen = HashSet::new();
     let mut ok = true;
     for slug in DEFAULT_MODS {
-        ok &= modrinth(slug, r#"["legacy-fabric","fabric"]"#, &mods, &mut seen).is_ok();
+        if let Err(e) = modrinth(slug, r#"["legacy-fabric","fabric"]"#, &mods, &mut seen) {
+            warn("mod", &format!("{slug}: {e}"));
+            ok = false;
+        }
     }
     // In caso di errori di rete si riprova al prossimo avvio.
     if ok {
@@ -375,11 +399,16 @@ pub fn prepare(mc: &Path, onyx: &Path, modern: bool, status: Status) -> Res<Game
     )?;
 
     status(if modern { "Configuro Ornithe…" } else { "Configuro Legacy Fabric…" });
-    let (fabric, upgrades) = if modern {
-        ornithe_profile(onyx)?
+    let empty = serde_json::json!({ "libraries": [] });
+    let loaded = if modern {
+        ornithe_profile(onyx)
     } else {
-        (fabric_profile(onyx)?, serde_json::json!({ "libraries": [] }))
+        fabric_profile(onyx).map(|p| (p, empty.clone()))
     };
+    let (fabric, upgrades) = loaded.unwrap_or_else(|e| {
+        warn("loader", &format!("non disponibile, avvio senza mod: {e}"));
+        (serde_json::json!({ "mainClass": meta["mainClass"], "libraries": [] }), empty)
+    });
     status("Controllo librerie…");
     let mut seen = HashSet::new();
     let mut classpath = Vec::new();
@@ -393,8 +422,10 @@ pub fn prepare(mc: &Path, onyx: &Path, modern: bool, status: Status) -> Res<Game
     let assets = assets(&meta, mc, onyx, status)?;
     if modern {
         preset_mods(onyx, status);
+        deps::check(&onyx.join("mods"), &onyx.join("autodisabled.txt"));
     } else {
         default_mods(onyx, status);
+        deps::check(&onyx.join("mods-legacy"), &onyx.join("autodisabled-legacy.txt"));
     }
 
     let strings = |v: &Value| -> Vec<String> {

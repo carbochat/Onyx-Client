@@ -145,24 +145,35 @@ listen("tauri://drag-drop", ({ payload }) => {
   if (tab !== "play") attempt(async () => added(await invoke("add_files", { kind: filesKind(), paths: payload.paths })));
 });
 
-$("play").addEventListener("click", async () => {
+async function play(forceOffline = false) {
   if (busy) return;
   setBusy(true);
+  $("alert").hidden = true;
   status("Preparazione…");
   try {
     status(await invoke("launch_minecraft", {
-      online: online(),
+      online: !forceOffline && online(),
       nickname: $("nick").value,
       ram: Number($("ram").value),
       javaPath: $("java").value,
       javaMode: $("javamode").value,
     }));
   } catch (e) {
-    status(String(e), true);
+    const text = String(e);
+    if (text.startsWith("AUTH:")) {
+      $("alert-text").textContent = `Accesso Microsoft non riuscito: ${text.slice(5)}`;
+      $("alert").hidden = false;
+      status("Scegli come continuare");
+    } else {
+      status(text, true);
+    }
   } finally {
     setBusy(false);
     attempt(refresh);
   }
-});
+}
+$("play").addEventListener("click", () => play());
+$("go-offline").addEventListener("click", () => play(true));
+$("retry").addEventListener("click", () => play());
 
 attempt(showAccount);

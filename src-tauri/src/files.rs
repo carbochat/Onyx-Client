@@ -71,8 +71,19 @@ fn file(kind: Kind, name: &str) -> Res<PathBuf> {
     join(&kind.dir()?, name)
 }
 
+/// Migrazione (prima) e creazione delle cartelle di lavoro.
+pub fn setup() -> Res<()> {
+    let onyx = onyx_dir()?;
+    mkdir(&onyx)?;
+    migrate()?;
+    for dir in ["mods", "mods-legacy", "resourcepacks", "logs", "runtimes"] {
+        mkdir(&onyx.join(dir))?;
+    }
+    Ok(())
+}
+
 /// Le mod installate dalla 0.2 erano per Legacy Fabric: le sposta in `mods-legacy`.
-pub fn migrate() -> Res<()> {
+fn migrate() -> Res<()> {
     let onyx = onyx_dir()?;
     let (mods, legacy) = (onyx.join("mods"), onyx.join("mods-legacy"));
     if legacy.exists() {
@@ -81,8 +92,9 @@ pub fn migrate() -> Res<()> {
     mkdir(&legacy)?;
     for entry in fs::read_dir(&mods).into_iter().flatten().flatten() {
         if entry.path().is_file() {
-            fs::rename(entry.path(), legacy.join(entry.file_name()))
-                .map_err(|e| err("Impossibile spostare", &entry.path(), e))?;
+            if let Err(e) = unlock(|| fs::rename(entry.path(), legacy.join(entry.file_name()))) {
+                warn("file", &err("Impossibile spostare", &entry.path(), e));
+            }
         }
     }
     Ok(())
@@ -143,7 +155,11 @@ pub fn toggle(kind: Kind, name: &str, enabled: bool) -> Res<()> {
     }
     let base = name.strip_suffix(".disabled").unwrap_or(name);
     let to = file(kind, &if enabled { base.into() } else { format!("{base}.disabled") })?;
-    fs::rename(&from, &to).map_err(|e| err("Impossibile rinominare (gioco aperto?)", &from, e))
+    if from == to {
+        return Ok(());
+    }
+    let _ = fs::remove_file(&to);
+    unlock(|| fs::rename(&from, &to)).map_err(|e| err("Impossibile rinominare (gioco aperto?)", &from, e))
 }
 
 pub fn delete(kind: Kind, name: &str) -> Res<()> {
