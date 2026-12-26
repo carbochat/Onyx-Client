@@ -1,4 +1,4 @@
-# Onyx Client
+# Onyx
 
 ## Compilare l’installer (Windows 10/11)
 Servono Rust (rustup, toolchain MSVC), Visual Studio Build Tools “Sviluppo di applicazioni desktop con C++” e WebView2.

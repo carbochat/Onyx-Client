@@ -3,7 +3,7 @@ use crate::util::*;
 use std::{
     fs,
     path::Path,
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -48,13 +48,19 @@ fn reason(text: &str) -> String {
     line.chars().take(300).collect()
 }
 
+pub enum Event {
+    /// Errore di rete comparso mentre si gioca.
+    Network,
+    Exit(Option<ExitStatus>),
+}
+
 /// `Ok(false)`: processo ancora attivo ma finestra non rilevata.
 pub fn run(
     cmd: &mut Command,
     log_path: &Path,
     timeout: Duration,
     settle: Duration,
-    on_exit: impl FnOnce() + Send + 'static,
+    on_event: impl Fn(Event) + Send + 'static,
 ) -> Res<bool> {
     let out = fs::File::create(log_path).map_err(|e| err("Impossibile creare", log_path, e))?;
     let errors = out.try_clone().map_err(|e| err("Impossibile aprire", log_path, e))?;
@@ -91,12 +97,25 @@ pub fn run(
             break;
         }
     }
+    let path = log_path.to_path_buf();
     thread::spawn(move || {
-        match child.wait() {
-            Ok(s) => log("gioco", &format!("chiuso con {s}")),
-            Err(e) => log("gioco", &e.to_string()),
-        }
-        on_exit();
+        let mut network = false;
+        let status = loop {
+            match child.try_wait() {
+                Ok(None) => thread::sleep(Duration::from_secs(2)),
+                Ok(status) => break status,
+                Err(e) => {
+                    log("gioco", &e.to_string());
+                    break None;
+                }
+            }
+            if !network && read(&path).contains("getsockopt") {
+                network = true;
+                on_event(Event::Network);
+            }
+        };
+        log("gioco", &format!("chiuso con {status:?}"));
+        on_event(Event::Exit(status));
     });
     Ok(ready.is_some())
 }
@@ -108,7 +127,7 @@ mod tests {
     fn case(name: &str, script: &str) -> Res<bool> {
         let path = std::env::temp_dir().join(format!("onyx-watch-{name}.log"));
         let ms = Duration::from_millis;
-        run(Command::new("sh").args(["-c", script]), &path, ms(1500), ms(600), || {})
+        run(Command::new("sh").args(["-c", script]), &path, ms(1500), ms(600), |_| {})
     }
 
     #[test]

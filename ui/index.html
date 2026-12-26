@@ -3,116 +3,115 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Onyx Client</title>
+<title>Onyx</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 3 57 18v28L32 61 7 46V18Z" fill="#121216"/><path d="M32 3 57 18 32 30 7 18Z" fill="#e4e4e7"/><path d="M32 30v31L7 46V18Z" fill="#3f3f46"/><path d="M32 30 57 18v28L32 61Z" fill="#23232a"/></svg>
-  <h1>Onyx Client</h1>
-  <small id="version"></small>
-</header>
-<nav role="tablist">
-  <button role="tab" data-tab="play" aria-selected="true">Gioca</button>
-  <button role="tab" data-tab="mods" aria-selected="false">Mod</button>
-  <button role="tab" data-tab="packs" aria-selected="false">Texture</button>
-  <button role="tab" data-tab="browse" aria-selected="false">Mod Browser</button>
-  <button role="tab" data-tab="settings" aria-selected="false" data-i18n="settings">Impostazioni</button>
-  <button role="tab" data-tab="console" aria-selected="false">Console</button>
-</nav>
-<main id="play-view">
-<div id="report" role="alert" hidden>
-  <b>Mod disattivate per permettere l’avvio (riattivabili dalla tab Mod):</b>
-  <ul id="report-list"></ul>
+<aside>
+  <div class="brand">
+    <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 3 57 18 32 30 7 18Z" fill="#e4e4e7"/><path d="M32 30v31L7 46V18Z" fill="#52525b"/><path d="M32 30 57 18v28L32 61Z" fill="#27272a"/></svg>
+    <div><h1>Onyx</h1><small id="version"></small></div>
+  </div>
+  <nav role="tablist">
+    <button role="tab" data-tab="play" aria-selected="true" data-i18n="play">Home</button>
+    <button role="tab" data-tab="mods" aria-selected="false" data-i18n="mods">Mod</button>
+    <button role="tab" data-tab="browse" aria-selected="false">Mod Browser</button>
+    <button role="tab" data-tab="packs" aria-selected="false" data-i18n="packs">Texture</button>
+    <button role="tab" data-tab="settings" aria-selected="false" data-i18n="settings">Impostazioni</button>
+    <button role="tab" data-tab="console" aria-selected="false">Console</button>
+  </nav>
+  <p class="stack">Onyx • 1.8.9 • GraalVM 25</p>
+</aside>
+
+<div class="content">
+  <div id="diagnostics" role="alert" hidden></div>
+
+  <main id="play-view">
+    <section class="hero">
+      <div>
+        <span class="eyebrow">Ornithe</span>
+        <h2>Minecraft 1.8.9</h2>
+      </div>
+      <button id="play">GIOCA</button>
+      <div class="track" id="track" hidden><i id="bar"></i></div>
+      <p id="status" role="status">Pronto</p>
+    </section>
+    <div class="grid">
+      <section class="card">
+        <div class="seg">
+          <label><input type="radio" name="mode" value="offline" checked>Offline</label>
+          <label><input type="radio" name="mode" value="microsoft">Microsoft</label>
+        </div>
+        <div id="offline" class="stackv">
+          <label for="nick">Nickname</label>
+          <input id="nick" class="field" value="Noah" maxlength="16" spellcheck="false">
+        </div>
+        <div id="microsoft" class="bar" hidden><span id="who">Nessun account</span><button id="login" class="small">Accedi</button></div>
+        <p id="code" hidden></p>
+        <div id="setup" class="stackv" hidden>
+          <p>Attiva l’accesso Microsoft una volta: registra un’app in Azure (account personali, flussi client pubblici), falla approvare su aka.ms/mce-reviewappid e incolla il suo ID.</p>
+          <button id="portal" class="small">Apri portale Azure</button>
+          <input id="clientid" class="field" placeholder="ID applicazione (client)" spellcheck="false">
+          <button id="savecid" class="small">Salva e accedi</button>
+        </div>
+        <div id="alert" class="stackv" hidden>
+          <span id="alert-text"></span>
+          <div class="row"><button id="go-offline" class="small">Gioca offline</button><button id="retry" class="small">Riprova</button></div>
+        </div>
+      </section>
+      <section class="card">
+        <label for="ram">RAM <output id="ramv">4 GB</output></label>
+        <input id="ram" type="range" min="2" max="8" value="4">
+        <div class="row">
+          <button id="copy-report" class="small" data-i18n="copy_report">Copia report</button>
+          <button id="send-report" class="small" data-i18n="send_report">Invia diagnostica</button>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <main id="files-view" class="card" hidden>
+    <div class="bar"><span id="hint"></span><button id="add" class="small">Aggiungi</button></div>
+    <ul id="list"></ul>
+  </main>
+
+  <main id="browse-view" class="card" hidden>
+    <div class="bar"><input id="query" class="field" placeholder="Cerca su Modrinth" spellcheck="false"><button id="search" class="small" data-i18n="search">Cerca</button></div>
+    <span id="installed"></span>
+    <ul id="results"></ul>
+  </main>
+
+  <main id="settings-view" class="card" hidden>
+    <div class="row sub"><button data-sub="java" class="small on">Java</button><button data-sub="env" class="small" data-i18n="env_tab">Ambiente</button><button data-sub="general" class="small" data-i18n="general">Generale</button></div>
+    <section data-page="java" class="stackv">
+      <label for="xms_mb">-Xms (MB)</label><input id="xms_mb" data-key="xms_mb" class="field" type="number" min="0" step="256">
+      <label for="xmx_mb">-Xmx (MB)</label><input id="xmx_mb" data-key="xmx_mb" class="field" type="number" min="0" step="256">
+      <label for="jvm_args" data-i18n="jvm_args">Argomenti JVM</label><textarea id="jvm_args" data-key="jvm_args" rows="2" spellcheck="false"></textarea>
+      <label for="game_args" data-i18n="game_args">Argomenti di gioco</label><textarea id="game_args" data-key="game_args" rows="2" spellcheck="false"></textarea>
+    </section>
+    <section data-page="env" class="stackv" hidden>
+      <label for="env" data-i18n="env">Variabili d’ambiente (CHIAVE=VALORE)</label><textarea id="env" data-key="env" rows="3" spellcheck="false"></textarea>
+      <label for="pre_launch" data-i18n="pre_launch">Comando pre-avvio</label><textarea id="pre_launch" data-key="pre_launch" rows="1"></textarea>
+      <label for="wrapper">Wrapper</label><textarea id="wrapper" data-key="wrapper" rows="1"></textarea>
+      <label for="post_exit" data-i18n="post_exit">Comando dopo la chiusura</label><textarea id="post_exit" data-key="post_exit" rows="1"></textarea>
+    </section>
+    <section data-page="general" class="stackv" hidden>
+      <label for="lang" data-i18n="lang">Lingua</label>
+      <select id="lang" class="field"><option value="it">Italiano</option><option value="en">English</option></select>
+      <ul id="storage"></ul>
+      <button id="clear" class="small" data-i18n="clear">Svuota cache</button>
+    </section>
+    <button id="save" class="small" data-i18n="save">Salva</button>
+  </main>
+
+  <main id="console-view" class="card" hidden>
+    <div class="bar">
+      <select id="level" class="field"><option value="" data-i18n="all">Tutto</option><option value="problems" data-i18n="problems">Errori e avvisi</option><option value="errors" data-i18n="errors">Solo errori</option></select>
+      <div class="row"><button id="copy" class="small" data-i18n="copy">Copia</button><button id="wipe" class="small" data-i18n="wipe">Svuota</button><button id="copy-report2" class="small" data-i18n="copy_report">Copia report</button></div>
+    </div>
+    <pre id="log"></pre>
+  </main>
 </div>
-  <div class="seg">
-    <label><input type="radio" name="mode" value="offline" checked>Offline</label>
-    <label><input type="radio" name="mode" value="microsoft">Microsoft</label>
-  </div>
-  <div id="offline">
-    <label for="nick">Nickname</label>
-    <input id="nick" value="Noah" maxlength="16" spellcheck="false">
-  </div>
-  <div id="microsoft" hidden>
-    <span id="who">Nessun account</span>
-    <button id="login" class="small">Accedi</button>
-  </div>
-  <p id="code" hidden></p>
-  <div id="setup" hidden>
-    <p>Accesso Microsoft da attivare una sola volta: registra un'app in Azure (account personali, “Consenti flussi client pubblici”), falla approvare da Mojang su aka.ms/mce-reviewappid e incolla qui il suo ID.</p>
-    <button id="portal" class="small">Apri portale Azure</button>
-    <input id="clientid" placeholder="ID applicazione (client)" spellcheck="false">
-    <button id="savecid" class="small">Salva e accedi</button>
-  </div>
-  <label for="ram">RAM <output id="ramv">4 GB</output></label>
-  <input id="ram" type="range" min="2" max="8" value="4">
-  <label for="javamode">Java</label>
-  <select id="javamode">
-    <option value="auto">Java: Auto (25 · Ornithe)</option>
-    <option value="8">Java 8 · Legacy Fabric</option>
-    <option value="25">Java 25 · Ornithe</option>
-  </select>
-  <label for="java">Percorso Java (opzionale)</label>
-  <input id="java" placeholder="Rilevamento automatico" spellcheck="false">
-</main>
-<main id="files-view" hidden>
-  <div class="bar"><span id="hint"></span><button id="add" class="small">Aggiungi</button></div>
-  <ul id="list"></ul>
-</main>
-<main id="browse-view" hidden>
-  <div class="bar"><input id="query" class="field" placeholder="Cerca su Modrinth" spellcheck="false"><button id="search" class="small" data-i18n="search">Cerca</button></div>
-  <span id="target"></span>
-  <span id="installed"></span>
-  <ul id="results"></ul>
-</main>
-<main id="settings-view" hidden>
-  <div class="bar">
-    <div class="sub"><button data-sub="java" class="small on">Java</button><button data-sub="env" class="small" data-i18n="env_tab">Ambiente</button><button data-sub="general" class="small" data-i18n="general">Generale</button></div>
-    <select id="scope" class="field"><option value="" data-i18n="global">Globale</option><option value="ornithe">Ornithe</option><option value="legacy">Legacy Fabric</option></select>
-  </div>
-  <section data-page="java">
-    <label for="xms_mb">-Xms (MB)</label><input id="xms_mb" data-key="xms_mb" class="field" type="number" min="0" step="256">
-    <label for="xmx_mb">-Xmx (MB)</label><input id="xmx_mb" data-key="xmx_mb" class="field" type="number" min="0" step="256">
-    <label for="javaw">javaw.exe</label>
-    <div class="bar"><input id="javaw" data-key="javaw" class="field" spellcheck="false"><button id="detect" class="small" data-i18n="detect">Rileva</button></div>
-    <label for="jvm_args" data-i18n="jvm_args">Argomenti JVM</label>
-    <textarea id="jvm_args" data-key="jvm_args" rows="2" spellcheck="false"></textarea>
-    <label for="game_args" data-i18n="game_args">Argomenti di gioco</label>
-    <textarea id="game_args" data-key="game_args" rows="2" spellcheck="false"></textarea>
-  </section>
-  <section data-page="env" hidden>
-    <label for="env" data-i18n="env">Variabili d’ambiente (CHIAVE=VALORE)</label>
-    <textarea id="env" data-key="env" rows="2" spellcheck="false"></textarea>
-    <label for="pre_launch" data-i18n="pre_launch">Comando pre-avvio</label>
-    <textarea id="pre_launch" data-key="pre_launch" rows="2" spellcheck="false"></textarea>
-    <label for="wrapper" data-i18n="wrapper">Wrapper</label>
-    <textarea id="wrapper" data-key="wrapper" rows="2" spellcheck="false"></textarea>
-    <label for="post_exit" data-i18n="post_exit">Comando dopo la chiusura</label>
-    <textarea id="post_exit" data-key="post_exit" rows="2" spellcheck="false"></textarea>
-  </section>
-  <section data-page="general" hidden>
-    <label for="lang" data-i18n="lang">Lingua</label>
-    <select id="lang" class="field"><option value="it">Italiano</option><option value="en">English</option></select>
-    <ul id="storage"></ul>
-    <button id="clear" class="small" data-i18n="clear">Svuota cache</button>
-  </section>
-  <p data-i18n="inherit">Campo vuoto o 0: usa il valore globale o quello predefinito.</p>
-  <button id="save" class="small" data-i18n="save">Salva</button>
-</main>
-<main id="console-view" hidden>
-  <div class="bar">
-    <select id="level" class="field"><option value="" data-i18n="all">Tutto</option><option value="problems" data-i18n="problems">Errori e avvisi</option><option value="errors" data-i18n="errors">Solo errori</option></select>
-    <div class="sub"><button id="copy" class="small" data-i18n="copy">Copia</button><button id="wipe" class="small" data-i18n="wipe">Svuota</button></div>
-  </div>
-  <pre id="log"></pre>
-</main>
-<div id="alert" role="alert" hidden>
-  <span id="alert-text"></span>
-  <button id="go-offline" class="small">Gioca offline</button>
-  <button id="retry" class="small">Riprova</button>
-</div>
-<button id="play">GIOCA 1.8.9</button>
-<p id="status" role="status">Pronto</p>
 <script src="main.js"></script>
 <script src="extra.js"></script>
 </body>

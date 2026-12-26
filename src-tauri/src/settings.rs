@@ -1,15 +1,14 @@
 //! settings.json: configurazione globale più override per istanza (campo vuoto o 0 = eredita).
-use crate::{java, util::*};
+use crate::util::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct Config {
     pub xms_mb: u32,
     pub xmx_mb: u32,
-    pub javaw: String,
     pub jvm_args: String,
     pub game_args: String,
     pub env: String,
@@ -23,12 +22,11 @@ pub struct Config {
 pub struct Settings {
     pub lang: String,
     pub global: Config,
-    pub instances: BTreeMap<String, Config>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { lang: "it".into(), global: Config::default(), instances: BTreeMap::new() }
+        Settings { lang: "it".into(), global: Config::default() }
     }
 }
 
@@ -36,18 +34,6 @@ pub fn load() -> Settings {
     onyx_dir().ok().and_then(|d| read_json(&d.join("settings.json")).ok())
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default()
-}
-
-pub fn effective(instance: &str) -> Config {
-    let mut s = load();
-    let mut c = s.global;
-    if let Some(o) = s.instances.remove(instance) {
-        macro_rules! text { ($($f:ident),*) => { $(if !o.$f.trim().is_empty() { c.$f = o.$f; })* } }
-        text!(javaw, jvm_args, game_args, env, pre_launch, wrapper, post_exit);
-        if o.xms_mb > 0 { c.xms_mb = o.xms_mb; }
-        if o.xmx_mb > 0 { c.xmx_mb = o.xmx_mb; }
-    }
-    c
 }
 
 /// Divide una riga in argomenti; le virgolette doppie raggruppano gli spazi.
@@ -125,7 +111,7 @@ pub async fn storage_info() -> Res<Value> {
         let row = |name: &str, path: std::path::PathBuf| json!({ "name": name, "path": path.to_string_lossy(), "bytes": size(&path) });
         let cache: u64 = CACHE.iter().map(|c| size(&root.join(c))).sum();
         Ok(json!({
-            "rows": [row("data", root.clone()), row("ornithe", root.join("mods")), row("legacy", root.join("mods-legacy")), row("java", root.join("runtimes"))],
+            "rows": [row("data", root.clone()), row("mods", root.join("mods")), row("java", root.join("runtimes"))],
             "cache": cache
         }))
     })
@@ -142,18 +128,6 @@ pub fn clear_cache() -> Res<()> {
         result.map_err(|e| err("Cache in uso (chiudi il gioco):", &path, e))?;
     }
     Ok(())
-}
-
-#[tauri::command]
-pub async fn detect_java(instance: String) -> Res<String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let ver = if instance == "legacy" { 8 } else { 25 };
-        java::find(ver, &data_dir()?.join(".minecraft"), &onyx_dir()?)
-            .map(|p| p.to_string_lossy().into_owned())
-            .ok_or_else(|| format!("Java {ver} non trovato: verrà scaricato all'avvio"))
-    })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

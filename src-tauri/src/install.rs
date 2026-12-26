@@ -9,11 +9,9 @@ use std::{
 };
 
 const MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-const FABRIC: &str = "https://meta.legacyfabric.net/v2/versions/loader/1.8.9";
 const ORNITHE: &str = "https://meta.ornithemc.net/v3/versions/gen2";
 const ORNITHE_LOADER: &str = "0.20.1";
 const RESOURCES: &str = "https://resources.download.minecraft.net";
-const DEFAULT_MODS: [&str; 3] = ["legacy-fabric-api", "phosphor-legacy", "legacyvanillafix"];
 const OS: &str = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "osx" } else { "linux" };
 
 pub type Status<'a> = &'a (dyn Fn(&str) + Sync);
@@ -240,28 +238,6 @@ fn ornithe_profile(onyx: &Path) -> Res<(Value, Value)> {
     Ok((profile, serde_json::json!({ "libraries": upgrades })))
 }
 
-fn fabric_profile(onyx: &Path) -> Res<Value> {
-    let path = onyx.join("versions").join("legacy-fabric-1.8.9").join("profile.json");
-    if let Ok(v) = read_json(&path) {
-        return Ok(v);
-    }
-    let list = get_json(FABRIC)?;
-    let list = list.as_array().ok_or("Risposta Legacy Fabric non valida")?;
-    let loader = list
-        .iter()
-        .find(|v| v["loader"]["stable"] == true)
-        .or_else(|| list.first())
-        .and_then(|v| v["loader"]["version"].as_str())
-        .ok_or("Nessun loader Legacy Fabric per 1.8.9")?;
-    let profile = get_json(&format!("{FABRIC}/{loader}/profile/json"))?;
-    if !profile["mainClass"].is_string() || !profile["libraries"].is_array() {
-        return Err("Profilo Legacy Fabric non valido".into());
-    }
-    mkdir(&onyx.join("versions").join("legacy-fabric-1.8.9"))?;
-    fs::write(&path, profile.to_string()).map_err(|e| err("Impossibile scrivere", &path, e))?;
-    Ok(profile)
-}
-
 /// Scarica un progetto Modrinth e le dipendenze richieste. Ok anche se non esiste.
 fn modrinth(project: &str, loaders: &str, mods: &Path, seen: &mut HashSet<String>) -> Res<()> {
     if !project.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') || !seen.insert(project.into()) {
@@ -362,28 +338,7 @@ fn preset_mods(onyx: &Path, status: Status) {
     let _ = fs::write(marker, done.into_iter().collect::<Vec<_>>().join("\n"));
 }
 
-fn default_mods(onyx: &Path, status: Status) {
-    let marker = onyx.join("defaults.done");
-    if marker.exists() {
-        return;
-    }
-    status("Scarico le mod di base…");
-    let mods = onyx.join("mods-legacy");
-    let mut seen = HashSet::new();
-    let mut ok = true;
-    for slug in DEFAULT_MODS {
-        if let Err(e) = modrinth(slug, r#"["legacy-fabric","fabric"]"#, &mods, &mut seen) {
-            warn("mod", &format!("{slug}: {e}"));
-            ok = false;
-        }
-    }
-    // In caso di errori di rete si riprova al prossimo avvio.
-    if ok {
-        let _ = fs::write(marker, "");
-    }
-}
-
-pub fn prepare(mc: &Path, onyx: &Path, profile: &str, status: Status) -> Res<Game> {
+pub fn prepare(mc: &Path, onyx: &Path, status: Status) -> Res<Game> {
     let roots = [mc.to_path_buf(), onyx.to_path_buf()];
     let natives = onyx.join("natives").join("1.8.9");
     let _ = fs::remove_dir_all(&natives);
@@ -401,18 +356,9 @@ pub fn prepare(mc: &Path, onyx: &Path, profile: &str, status: Status) -> Res<Gam
         client["size"].as_u64(),
     )?;
 
-    status(&format!("Configuro il profilo {profile}…"));
-    let modern = profile == "ornithe";
+    status("Configuro Ornithe…");
     // Nessun ripiego su vanilla: senza loader l'avvio si ferma con un errore.
-    let (fabric, upgrades) = if modern {
-        ornithe_profile(onyx)
-    } else {
-        fabric_profile(onyx).map(|p| (p, serde_json::json!({ "libraries": [] })))
-    }
-    .map_err(|e| format!("Loader {profile} non disponibile: {e}"))?;
-    if !fabric["mainClass"].as_str().is_some_and(|c| c.contains("Knot")) {
-        warn("loader", &format!("profilo {profile}: mainClass insolita {}", fabric["mainClass"]));
-    }
+    let (fabric, upgrades) = ornithe_profile(onyx).map_err(|e| format!("Loader Ornithe non disponibile: {e}"))?;
     status("Controllo librerie…");
     let mut seen = HashSet::new();
     let mut classpath = Vec::new();
@@ -422,16 +368,12 @@ pub fn prepare(mc: &Path, onyx: &Path, profile: &str, status: Status) -> Res<Gam
         }
     }
     if !classpath.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("fabric-loader"))) {
-        warn("loader", &format!("Fabric Loader non riconosciuto nel classpath del profilo {profile}"));
+        warn("loader", &"Fabric Loader non riconosciuto nel classpath");
     }
     classpath.push(jar);
 
     let assets = assets(&meta, mc, onyx, status)?;
-    if modern {
-        preset_mods(onyx, status);
-    } else {
-        default_mods(onyx, status);
-    }
+    preset_mods(onyx, status);
 
     let strings = |v: &Value| -> Vec<String> {
         v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(String::from)).collect()

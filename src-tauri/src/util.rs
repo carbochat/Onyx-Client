@@ -157,6 +157,10 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Scarica su file temporaneo, verifica lunghezza e hash (SHA-1/256/512) e rinomina.
 pub fn download(url: &str, dest: &Path, hash: Option<&str>) -> Res<()> {
+    download_with(url, dest, hash, &mut |_, _| {})
+}
+
+pub fn download_with(url: &str, dest: &Path, hash: Option<&str>, progress: &mut dyn FnMut(u64, Option<u64>)) -> Res<()> {
     if let Some(dir) = dest.parent() {
         mkdir(dir)?;
     }
@@ -180,6 +184,7 @@ pub fn download(url: &str, dest: &Path, hash: Option<&str>) -> Res<()> {
                     break;
                 }
                 total += n as u64;
+                progress(total, expected);
                 match hash.map(str::len) {
                     Some(64) => h256.update(&buf[..n]),
                     Some(128) => h512.update(&buf[..n]),

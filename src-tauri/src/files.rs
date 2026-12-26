@@ -9,21 +9,19 @@ use std::{
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Mods,
-    Legacy,
     Packs,
 }
 
 impl Kind {
     pub fn ext(self) -> &'static str {
         match self {
-            Kind::Mods | Kind::Legacy => "jar",
+            Kind::Mods => "jar",
             Kind::Packs => "zip",
         }
     }
     fn dir(self) -> Res<PathBuf> {
         let d = onyx_dir()?.join(match self {
             Kind::Mods => "mods",
-            Kind::Legacy => "mods-legacy",
             Kind::Packs => "resourcepacks",
         });
         mkdir(&d)?;
@@ -71,31 +69,10 @@ fn file(kind: Kind, name: &str) -> Res<PathBuf> {
     join(&kind.dir()?, name)
 }
 
-/// Migrazione (prima) e creazione delle cartelle di lavoro.
 pub fn setup() -> Res<()> {
     let onyx = onyx_dir()?;
-    mkdir(&onyx)?;
-    migrate()?;
-    for dir in ["mods", "mods-legacy", "resourcepacks", "logs", "runtimes"] {
+    for dir in ["mods", "resourcepacks", "logs", "runtimes"] {
         mkdir(&onyx.join(dir))?;
-    }
-    Ok(())
-}
-
-/// Le mod installate dalla 0.2 erano per Legacy Fabric: le sposta in `mods-legacy`.
-fn migrate() -> Res<()> {
-    let onyx = onyx_dir()?;
-    let (mods, legacy) = (onyx.join("mods"), onyx.join("mods-legacy"));
-    if legacy.exists() {
-        return Ok(());
-    }
-    mkdir(&legacy)?;
-    for entry in fs::read_dir(&mods).into_iter().flatten().flatten() {
-        if entry.path().is_file() {
-            if let Err(e) = unlock(|| fs::rename(entry.path(), legacy.join(entry.file_name()))) {
-                warn("file", &err("Impossibile spostare", &entry.path(), e));
-            }
-        }
     }
     Ok(())
 }
@@ -112,8 +89,8 @@ pub fn list(kind: Kind) -> Res<Vec<Entry>> {
             let name = e.file_name().into_string().ok()?;
             let lower = name.to_lowercase();
             let enabled = match kind {
-                Kind::Mods | Kind::Legacy if lower.ends_with(&suffix) => true,
-                Kind::Mods | Kind::Legacy if lower.ends_with(".jar.disabled") => false,
+                Kind::Mods if lower.ends_with(&suffix) => true,
+                Kind::Mods if lower.ends_with(".jar.disabled") => false,
                 Kind::Packs if lower.ends_with(&suffix) => active.contains(&name),
                 _ => return None,
             };
@@ -135,7 +112,7 @@ pub fn add(kind: Kind, paths: &[PathBuf]) -> Res<usize> {
             fs::copy(src, &dest).map_err(|e| err("Copia fallita", Path::new(name), e))?;
         }
         match kind {
-            Kind::Mods | Kind::Legacy => {
+            Kind::Mods => {
                 let _ = fs::remove_file(file(kind, &format!("{name}.disabled"))?);
             }
             Kind::Packs => set_pack(name, true)?,

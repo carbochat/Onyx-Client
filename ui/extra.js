@@ -1,17 +1,17 @@
 // Mod Browser, Impostazioni e traduzioni. Usa $, invoke, status e attempt di main.js.
 const DICT = {
   en: {
+    play: "Home", mods: "Mods", packs: "Textures", copy_report: "Copy report", send_report: "Send diagnostics", report_copied: "Report copied",
     settings: "Settings", search: "Search", env_tab: "Environment", general: "General", global: "Global",
     detect: "Detect", jvm_args: "JVM arguments", game_args: "Game arguments", env: "Environment variables (KEY=VALUE)",
     pre_launch: "Pre-launch command", wrapper: "Wrapper", post_exit: "Post-exit command", lang: "Language",
     clear: "Clear cache", save: "Save", inherit: "Empty or 0: use the global or default value.",
     all: "All", problems: "Errors and warnings", errors: "Errors only", copy: "Copy", wipe: "Clear", copied: "Copied",
-    force: "Download latest 1.8.9 (force)", install: "Install", saved: "Settings saved", data: "Data", java: "Java runtimes", cache: "Cache",
-    ornithe: "Ornithe mods", legacy: "Legacy Fabric mods",
+    force: "Download latest 1.8.9 (force)", install: "Install", saved: "Settings saved", data: "Data", java: "Java runtime", cache: "Cache", mods: "Mods",
   },
   it: {
-    copied: "Copiato", force: "Scarica ultima 1.8.9 (forza)", install: "Installa", saved: "Impostazioni salvate", data: "Dati", java: "Runtime Java", cache: "Cache",
-    ornithe: "Mod Ornithe", legacy: "Mod Legacy Fabric",
+    report_copied: "Report copiato",
+    copied: "Copiato", force: "Scarica ultima 1.8.9 (forza)", install: "Installa", saved: "Impostazioni salvate", data: "Dati", java: "Runtime Java", cache: "Cache", mods: "Mod",
   },
 };
 let settings = null;
@@ -23,10 +23,9 @@ const translate = () => {
     el.textContent = DICT[settings.lang]?.[el.dataset.i18n] ?? el.dataset.it;
   }
 };
-const instance = async () => ((await runtime()).loader === "ornithe" ? "ornithe" : "legacy");
-const showInstalled = async (target) => {
-  const files = await invoke("list_files", { kind: target === "legacy" ? "legacy" : "mods" });
-  $("installed").textContent = `Installate (${files.length}): ${files.map((f) => f.name).join(", ") || "—"}`;
+const showInstalled = async () => {
+  const files = await invoke("list_files", { kind: "mods" });
+  $("installed").textContent = `Installate (${files.length}): ${files.map((f) => `${f.name}${f.enabled ? "" : " (off)"}`).join(", ") || "—"}`;
 };
 const row = (title, detail) => {
   const li = document.createElement("li");
@@ -43,12 +42,9 @@ const row = (title, detail) => {
 let searchId = 0;
 async function search() {
   const id = ++searchId;
-  const { loader, java } = await runtime();
-  const target = loader === "ornithe" ? "ornithe" : "legacy";
-  $("target").textContent = `1.8.9 · ${loader} · Java ${java}`;
-  await showInstalled(target);
+  await showInstalled();
   $("results").replaceChildren(row("…", ""));
-  const found = await invoke("search_mods", { provider: "modrinth", instance: target, query: $("query").value });
+  const found = await invoke("search_mods", { provider: "modrinth", query: $("query").value });
   if (id !== searchId) return;
   // Prima le mod che dichiarano il loader attivo.
   found.sort((a, b) => a.check_loader - b.check_loader);
@@ -62,7 +58,7 @@ async function search() {
         attempt(async () => {
           control.disabled = true;
           try {
-            const result = await invoke(command, { provider: "modrinth", instance: target, id: mod.id, ...extra });
+            const result = await invoke(command, { provider: "modrinth", id: mod.id, ...extra });
             if (result.requires_force) {
               offer(result.fallback_version);
               return;
@@ -70,7 +66,7 @@ async function search() {
             const missing = result.missing.length ? ` · mancanti: ${result.missing.join(", ")}` : "";
             status(`${mod.title}: ${result.installed.join(", ") || "✓"}${missing}`);
             control.textContent = "✓";
-            await showInstalled(target);
+            await showInstalled();
             await refresh();
           } catch (e) {
             control.disabled = false;
@@ -93,15 +89,11 @@ async function search() {
     }),
   );
 }
-for (const id of ["javamode", "java"]) {
-  $(id).addEventListener("change", () => attempt(async () => showInstalled(await instance())));
-}
 $("search").addEventListener("click", () => attempt(search));
 $("query").addEventListener("keydown", (e) => e.key === "Enter" && attempt(search));
 
 // --- Impostazioni ---
-let scope = "";
-const config = () => (scope ? (settings.instances[scope] ??= {}) : settings.global);
+const config = () => settings.global;
 const fields = () => document.querySelectorAll("[data-key]");
 const read = () => {
   const c = config();
@@ -119,11 +111,6 @@ async function storage() {
     row(`${tr("cache")} · ${mb(cache)}`, ""),
   );
 }
-$("scope").addEventListener("change", () => {
-  read();
-  scope = $("scope").value;
-  show();
-});
 $("lang").addEventListener("change", () => {
   settings.lang = $("lang").value;
   translate();
@@ -134,11 +121,6 @@ $("save").addEventListener("click", () =>
     read();
     await invoke("save_settings", { settings });
     status(tr("saved"));
-  }),
-);
-$("detect").addEventListener("click", () =>
-  attempt(async () => {
-    $("javaw").value = await invoke("detect_java", { instance: scope || (await instance()) });
   }),
 );
 $("clear").addEventListener("click", () =>
@@ -153,6 +135,20 @@ document.querySelectorAll("[data-sub]").forEach((button) =>
     document.querySelectorAll("[data-page]").forEach((p) => (p.hidden = p.dataset.page !== button.dataset.sub));
   }),
 );
+// --- Report ---
+const copyReport = async () => {
+  await navigator.clipboard.writeText(await invoke("diagnostic_report"));
+  status(tr("report_copied"));
+};
+$("copy-report").addEventListener("click", () => attempt(copyReport));
+$("copy-report2").addEventListener("click", () => attempt(copyReport));
+$("send-report").addEventListener("click", () =>
+  attempt(async () => {
+    await copyReport();
+    await invoke("mail_report");
+  }),
+);
+
 // --- Console ---
 let logText = "";
 let shownLog = null;

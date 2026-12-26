@@ -222,9 +222,13 @@ fn minecraft(ms: &Value) -> Res<Session> {
 }
 
 pub fn open_browser(url: &str) {
-    if !url.starts_with("https://") {
-        return;
+    if url.starts_with("https://") {
+        open_url(url);
     }
+}
+
+/// Solo per URL costanti del launcher.
+pub fn open_url(url: &str) {
     let _ = if cfg!(windows) {
         Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn()
     } else {

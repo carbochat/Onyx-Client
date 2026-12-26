@@ -20,7 +20,7 @@ const setBusy = (v) => {
   $("play").disabled = $("login").disabled = v;
 };
 
-for (const id of ["nick", "ram", "java", "javamode"]) {
+for (const id of ["nick", "ram"]) {
   const saved = localStorage.getItem(id);
   if (saved !== null) $(id).value = saved;
   $(id).addEventListener("input", () => localStorage.setItem(id, $(id).value));
@@ -98,18 +98,11 @@ listen("device-code", ({ payload: [code, url] }) => {
 listen("status", ({ payload }) => status(payload));
 
 // Con Java 8 la tab Mod mostra le mod Legacy Fabric.
-// La tab Mod segue il loader effettivo (anche con javaw manuale).
-const runtime = () => invoke("runtime_info", { mode: $("javamode").value, javaPath: $("java").value });
-const filesKind = async () => {
-  if (tab !== "mods") return tab;
-  return (await runtime()).loader === "ornithe" ? "mods" : "legacy";
-};
-
 async function refresh() {
   if (tab !== "mods" && tab !== "packs") return;
-  const kind = await filesKind();
+  const kind = tab;
   const files = await invoke("list_files", { kind });
-  if (kind !== (await filesKind())) return;
+  if (kind !== tab) return;
   $("list").replaceChildren(
     ...files.map(({ name, enabled }) => {
       const li = document.createElement("li");
@@ -177,28 +170,26 @@ const added = async (count) => {
   if (count) status(`File aggiunti: ${count}`);
   await refresh();
 };
-$("add").addEventListener("click", () => attempt(async () => added(await invoke("pick_files", { kind: await filesKind() }))));
+$("add").addEventListener("click", () => attempt(async () => added(await invoke("pick_files", { kind: tab }))));
 listen("tauri://drag-enter", () => document.body.classList.add("drag"));
 listen("tauri://drag-leave", () => document.body.classList.remove("drag"));
 listen("tauri://drag-drop", ({ payload }) => {
   document.body.classList.remove("drag");
-  if (tab === "mods" || tab === "packs") attempt(async () => added(await invoke("add_files", { kind: await filesKind(), paths: payload.paths })));
+  if (tab === "mods" || tab === "packs") attempt(async () => added(await invoke("add_files", { kind: tab, paths: payload.paths })));
 });
 
 async function play(forceOffline = false) {
   if (busy) return;
   setBusy(true);
   $("alert").hidden = true;
-  $("report").hidden = true;
-  $("report-list").replaceChildren();
+  $("diagnostics").replaceChildren();
+  $("diagnostics").hidden = true;
   status("Preparazione…");
   try {
     status(await invoke("launch_minecraft", {
       online: !forceOffline && online(),
       nickname: $("nick").value,
       ram: Number($("ram").value),
-      javaPath: $("java").value,
-      javaMode: $("javamode").value,
     }));
   } catch (e) {
     const text = String(e);
@@ -221,9 +212,42 @@ $("retry").addEventListener("click", () => play());
 
 attempt(showAccount);
 window.__TAURI__.app.getVersion().then((v) => ($("version").textContent = `v${v}`));
-listen("disabled", ({ payload: [file, reason] }) => {
-  const li = document.createElement("li");
-  li.textContent = `${file} — ${reason}`;
-  $("report-list").append(li);
-  $("report").hidden = false;
+// --- Diagnostica ---
+listen("progress", ({ payload }) => {
+  $("track").hidden = payload === null;
+  $("bar").style.width = `${payload ?? 0}%`;
+});
+listen("diagnostic", ({ payload: { cause, detail, file, disabled } }) => {
+  const box = document.createElement("div");
+  box.className = "diag";
+  const text = document.createElement("div");
+  const title = document.createElement("b");
+  const info = document.createElement("small");
+  title.textContent = file ? `${file}${disabled ? " · disattivata" : ""}` : "Problema rilevato";
+  info.textContent = detail;
+  text.append(title, ` — ${cause}`, info);
+  box.append(text);
+  const action = (label, run) => {
+    const button = document.createElement("button");
+    button.className = "small";
+    button.textContent = label;
+    button.onclick = () =>
+      attempt(async () => {
+        if ((await run()) !== false) button.disabled = true;
+      });
+    box.append(button);
+  };
+  if (file) {
+    action(disabled ? "Riattiva" : "Disabilita", async () => {
+      await invoke("toggle_file", { kind: "mods", name: file, enabled: disabled });
+      status(`${file}: ${disabled ? "riattivata" : "disattivata"}`);
+      await refresh();
+    });
+  }
+  action("Riprova / Ripara", () => {
+    if (busy) return false;
+    play();
+  });
+  $("diagnostics").append(box);
+  $("diagnostics").hidden = false;
 });

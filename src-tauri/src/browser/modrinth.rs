@@ -63,8 +63,9 @@ pub async fn search(target: &Target, query: &str) -> Res<Vec<Project>> {
     }
     // Ricerca diretta per id o slug (es. Ha28R6CL).
     if let Ok(id) = safe(query.trim()) {
-        if let Ok(found) = get(&format!("/project/{id}"), &[]).await {
-            let exact = project(target, &found, "id");
+        let found = get("/projects", &[("ids", json!([id]).to_string())]).await.unwrap_or_default();
+        if let Some(found) = found.get(0).filter(|f| has(&f["game_versions"], &[target.game_version])) {
+            let exact = project(target, found, "id");
             results.retain(|p: &Project| p.id != exact.id);
             results.insert(0, exact);
         }
@@ -82,13 +83,8 @@ fn safe(id: &str) -> Res<&str> {
 async fn compatible(target: &Target, project: &str) -> Res<Option<Value>> {
     let path = format!("/project/{}/version", safe(project)?);
     let game = ("game_versions", json!([target.game_version]).to_string());
-    for loaders in [target.loaders, &FAMILY[..]] {
-        let list = get(&path, &[("loaders", json!(loaders).to_string()), game.clone()]).await?;
-        if let Some(v) = list.get(0) {
-            return Ok(Some(v.clone()));
-        }
-    }
-    Ok(None)
+    let list = get(&path, &[("loaders", json!(target.loaders).to_string()), game]).await?;
+    Ok(list.get(0).cloned())
 }
 
 /// Ignorando il loader: ultima per 1.8.9, altrimenti ultima in assoluto.
@@ -133,6 +129,11 @@ async fn fetch_jar(target: &Target, version: &Value) -> Res<Option<String>> {
     tauri::async_runtime::spawn_blocking(move || download(&url, &dest, hash.as_deref()))
         .await
         .map_err(|e| e.to_string())??;
+    let dest = target.mods.join(&name);
+    if !intact(&dest) {
+        let _ = std::fs::remove_file(&dest);
+        return Err(format!("{name}: file .jar corrotto, riprova"));
+    }
     Ok(Some(name))
 }
 

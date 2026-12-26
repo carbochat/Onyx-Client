@@ -44,19 +44,16 @@ pub struct Target {
     pub mods: PathBuf,
 }
 
-fn target(instance: &str) -> Res<Target> {
-    let (loaders, dir): (&[&str], _) = match instance {
-        "legacy" => (&["legacy-fabric", "fabric"], "mods-legacy"),
-        _ => (&["ornithe"], "mods"),
-    };
-    Ok(Target { game_version: "1.8.9", loaders, mods: onyx_dir()?.join(dir) })
+fn target() -> Res<Target> {
+    let mods = onyx_dir()?.join("mods");
+    mkdir(&mods)?;
+    Ok(Target { game_version: "1.8.9", loaders: &["ornithe"], mods })
 }
 
 #[tauri::command]
-pub async fn search_mods(provider: Provider, instance: String, query: String) -> Res<Vec<Project>> {
-    let target = target(&instance)?;
+pub async fn search_mods(provider: Provider, query: String) -> Res<Vec<Project>> {
     match provider {
-        Provider::Modrinth => modrinth::search(&target, &query).await,
+        Provider::Modrinth => modrinth::search(&target()?, &query).await,
     }
 }
 
@@ -67,9 +64,8 @@ fn report(target: &Target, result: Res<InstallResult>) -> Res<InstallResult> {
 }
 
 #[tauri::command]
-pub async fn install_mod(provider: Provider, instance: String, id: String) -> Res<InstallResult> {
-    let target = target(&instance)?;
-    mkdir(&target.mods)?;
+pub async fn install_mod(provider: Provider, id: String) -> Res<InstallResult> {
+    let target = target()?;
     let result = match provider {
         Provider::Modrinth => modrinth::install(&target, id).await,
     };
@@ -77,11 +73,17 @@ pub async fn install_mod(provider: Provider, instance: String, id: String) -> Re
 }
 
 #[tauri::command]
-pub async fn force_install_mod(provider: Provider, instance: String, id: String, version_id: String) -> Res<InstallResult> {
-    let target = target(&instance)?;
-    mkdir(&target.mods)?;
+pub async fn force_install_mod(provider: Provider, id: String, version_id: String) -> Res<InstallResult> {
+    let target = target()?;
     let result = match provider {
         Provider::Modrinth => modrinth::force(&target, id, version_id).await,
     };
+    report(&target, result)
+}
+
+/// Riparazione all'avvio: installa una dipendenza solo se esiste una build compatibile.
+pub async fn repair(slug: &str) -> Res<InstallResult> {
+    let target = target()?;
+    let result = modrinth::install(&target, slug.to_string()).await;
     report(&target, result)
 }

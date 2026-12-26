@@ -1,151 +1,69 @@
-use crate::{install::Status, util::*};
-use serde_json::Value;
+//! Runtime unico: GraalVM 25, scaricato e installato automaticamente in .onyx/runtimes.
+use crate::util::*;
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
 };
 
 const EXE: &str = if cfg!(windows) { "java.exe" } else { "java" };
 
-/// Su Windows preferisce javaw.exe (senza console).
-fn launcher(home: &Path) -> Option<PathBuf> {
+/// (messaggio, percentuale) per la barra di avanzamento.
+pub type Progress<'a> = &'a dyn Fn(&str, Option<u32>);
+
+/// Eseguibile di una cartella che contiene davvero GraalVM 25.
+fn graal(home: &Path) -> Option<PathBuf> {
+    let release = fs::read_to_string(home.join("release")).ok()?;
+    let ok = release.contains("GraalVM") || release.contains("GRAALVM");
+    if !ok || !release.lines().any(|l| l.starts_with("JAVA_VERSION=\"25")) {
+        return None;
+    }
     let bin = home.join("bin");
-    let java = bin.join(EXE);
-    if !java.is_file() {
-        return None;
-    }
     let javaw = bin.join("javaw.exe");
-    Some(if cfg!(windows) && javaw.is_file() { javaw } else { java })
+    let java = bin.join(EXE);
+    java.is_file().then(|| if cfg!(windows) && javaw.is_file() { javaw } else { java })
 }
 
-/// Versione principale dal file `release`; None se assente o a 32 bit.
-fn major(home: &Path) -> Option<u32> {
-    let text = fs::read_to_string(home.join("release")).ok()?;
-    let value = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim_matches('"'));
-    if value("OS_ARCH=").is_some_and(|a| ["x86", "i386", "i586"].contains(&a)) {
+/// Cartelle (fino a `depth` livelli) che contengono bin/java.
+fn home_in(dir: &Path, depth: u8) -> Option<PathBuf> {
+    if graal(dir).is_some() {
+        return Some(dir.to_path_buf());
+    }
+    if depth == 0 {
         return None;
     }
-    let version = value("JAVA_VERSION=")?;
-    version.strip_prefix("1.").unwrap_or(version).split(['.', '-', '+']).next()?.parse().ok()
+    fs::read_dir(dir).ok()?.flatten().filter(|e| e.path().is_dir()).find_map(|e| home_in(&e.path(), depth - 1))
 }
 
-/// Cartelle fino a `depth` livelli che contengono bin/java.
-fn homes(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
-    if launcher(dir).is_some() {
-        out.push(dir.to_path_buf());
-    } else if depth > 0 {
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-            if entry.path().is_dir() {
-                homes(&entry.path(), depth - 1, out);
-            }
-        }
-    }
-}
-
-pub fn find(ver: u32, mc: &Path, onyx: &Path) -> Option<PathBuf> {
-    let mut found = Vec::new();
-    for dir in ["runtimes", "runtime"] {
-        homes(&onyx.join(dir), 3, &mut found);
-    }
-    if let Some(p) = env::var_os("JAVA_HOME") {
-        homes(Path::new(&p), 0, &mut found);
-    }
-    for var in ["ProgramFiles", "ProgramW6432"] {
-        if let Some(pf) = env::var_os(var).map(PathBuf::from) {
-            for vendor in ["Eclipse Adoptium", "Java", "Zulu", "Microsoft"] {
-                homes(&pf.join(vendor), 1, &mut found);
-            }
-        }
-    }
-    // Runtime del launcher ufficiale.
-    let component = if ver == 8 { "jre-legacy" } else { "java-runtime-epsilon" };
-    homes(&mc.join("runtime").join(component), 2, &mut found);
-    if let Some(path) = env::var_os("PATH") {
-        found.extend(env::split_paths(&path).filter_map(|p| p.parent().map(Path::to_path_buf)));
-    }
-    found.iter().find(|h| major(h) == Some(ver)).and_then(|h| launcher(h))
-}
-
-/// Versione principale di un eseguibile (o cartella) Java scelto a mano.
-pub fn major_of(path: &str) -> Option<u32> {
-    let path = Path::new(path.trim().trim_matches('"'));
-    path.ancestors().take(3).find_map(major)
-}
-
-#[derive(serde::Serialize)]
-pub struct Runtime {
-    pub loader: &'static str,
-    /// Major di Java che verrà usata.
-    pub java: u32,
-    /// Percorso manuale compatibile, altrimenti vuoto (automatico).
-    pub custom: String,
-}
-
-/// Unica regola per avvio e Mod Browser: modalità + eventuale javaw manuale.
-#[tauri::command]
-pub fn runtime_info(mode: String, java_path: String) -> Runtime {
-    let guess = if mode == "8" { "legacy" } else { "ornithe" };
-    let config = crate::settings::effective(guess);
-    let manual = if config.javaw.trim().is_empty() { java_path } else { config.javaw };
-    let found = if manual.trim().is_empty() { None } else { major_of(&manual) };
-    let legacy = mode == "8" || (mode != "25" && found == Some(8));
-    let fits = |v: u32| if legacy { v == 8 } else { v >= 17 };
-    let custom = match found {
-        Some(v) if fits(v) => manual,
-        // Senza file `release` la versione è ignota: si rispetta la scelta.
-        None => manual,
-        Some(v) => {
-            warn("java", &format!("Java {v} manuale non adatta al loader scelto: uso quella automatica"));
-            String::new()
-        }
-    };
-    let java = found.filter(|v| fits(*v)).unwrap_or(if legacy { 8 } else { 25 });
-    Runtime { loader: if legacy { "legacy-fabric" } else { "ornithe" }, java, custom }
-}
-
-type Package = (String, Option<String>);
-
-fn adoptium(v: &Value, pointer: &str) -> Option<Package> {
-    let p = v.pointer(pointer)?;
-    Some((p["link"].as_str()?.into(), p["checksum"].as_str().map(String::from)))
-}
-
-/// Fonti in ordine di preferenza; ognuna è interrogata solo se le precedenti falliscono.
-fn source(index: usize, ver: u32) -> Res<Option<Package>> {
-    let api = "https://api.adoptium.net/v3";
-    let query = "architecture=x64&image_type=jre&os=windows&vendor=eclipse";
-    Ok(match index {
-        0 => adoptium(&get_json(&format!("{api}/assets/latest/{ver}/hotspot?{query}"))?, "/0/binary/package"),
-        1 => adoptium(
-            &get_json(&format!("{api}/assets/feature_releases/{ver}/ga?{query}&page_size=1"))?,
-            "/0/binaries/0/package",
-        ),
-        2 => Some((format!("{api}/binary/latest/{ver}/ga/windows/x64/jre/hotspot/normal/eclipse"), None)),
-        3 => get_json(&format!(
-            "https://api.azul.com/metadata/v1/zulu/packages/?java_version={ver}&os=windows&arch=x64&archive_type=zip&java_package_type=jre&javafx_bundled=false&release_status=ga&availability_types=CA&latest=true&page_size=1"
-        ))?[0]["download_url"]
-            .as_str()
-            .map(|u| (u.into(), None)),
-        // Microsoft non pubblica OpenJDK 8.
-        4 => (ver > 8).then(|| (format!("https://aka.ms/download-jdk/microsoft-jdk-{ver}-windows-x64.zip"), None)),
-        _ => get_json(&format!("https://api.github.com/repos/adoptium/temurin{ver}-binaries/releases/latest"))?["assets"]
+/// URL e SHA-256: GraalVM Community da GitHub, in alternativa Oracle GraalVM.
+fn source(index: usize) -> Res<(String, String)> {
+    if index == 0 {
+        let releases = get_json("https://api.github.com/repos/graalvm/graalvm-ce-builds/releases?per_page=20")?;
+        return releases
             .as_array()
-            .and_then(|a| {
-                a.iter().find(|x| {
-                    x["name"].as_str().is_some_and(|n| n.contains("jre_x64_windows_hotspot") && n.ends_with(".zip"))
-                })
+            .into_iter()
+            .flatten()
+            .flat_map(|r| r["assets"].as_array().into_iter().flatten())
+            .find_map(|a| {
+                let name = a["name"].as_str()?;
+                if !name.starts_with("graalvm-community-jdk-25") || !name.ends_with("_windows-x64_bin.zip") {
+                    return None;
+                }
+                let hash = a["digest"].as_str()?.strip_prefix("sha256:")?;
+                Some((a["browser_download_url"].as_str()?.to_string(), hash.to_string()))
             })
-            .and_then(|x| {
-                let digest = x["digest"].as_str().and_then(|d| d.strip_prefix("sha256:"));
-                Some((x["browser_download_url"].as_str()?.into(), digest.map(String::from)))
-            }),
-    })
+            .ok_or_else(|| "nessun pacchetto GraalVM 25 nelle release".into());
+    }
+    let url = "https://download.oracle.com/graalvm/25/latest/graalvm-jdk-25_windows-x64_bin.zip";
+    let text = get(&format!("{url}.sha256"), "*/*")?.into_string().map_err(|e| e.to_string())?;
+    let hash = text.split_whitespace().next().filter(|h| h.len() == 64).ok_or("checksum non valido")?;
+    Ok((url.into(), hash.into()))
 }
 
-fn unzip(archive: &Path, dest: &Path) -> Res<()> {
+fn unzip(archive: &Path, dest: &Path, progress: Progress) -> Res<()> {
     let file = fs::File::open(archive).map_err(|e| err("Impossibile aprire", archive, e))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| err("Archivio Java corrotto", archive, e))?;
-    for i in 0..zip.len() {
+    let total = zip.len();
+    for i in 0..total {
         let mut entry = zip.by_index(i).map_err(|e| err("Archivio Java corrotto", archive, e))?;
         // enclosed_name blocca le risalite di percorso.
         let Some(rel) = entry.enclosed_name() else { continue };
@@ -159,55 +77,55 @@ fn unzip(archive: &Path, dest: &Path) -> Res<()> {
         }
         let mut f = unlock(|| fs::File::create(&out)).map_err(|e| err("Impossibile scrivere", &out, e))?;
         std::io::copy(&mut entry, &mut f).map_err(|e| err("Impossibile scrivere", &out, e))?;
+        if i % 25 == 0 {
+            progress("Installo GraalVM 25…", Some((i * 100 / total) as u32));
+        }
     }
     Ok(())
 }
 
-fn install(ver: u32, package: Package, runtimes: &Path) -> Res<PathBuf> {
-    let archive = runtimes.join(format!("java-{ver}.zip"));
-    let temp = runtimes.join(format!("java-{ver}.tmp"));
-    let home = runtimes.join(format!("java-{ver}"));
-    download(&package.0, &archive, package.1.as_deref())?;
-    let _ = fs::remove_dir_all(&temp);
-    unzip(&archive, &temp)?;
-    // La cartella utile può essere annidata una o due volte.
-    let mut found = Vec::new();
-    homes(&temp, 3, &mut found);
-    let inner = found.first().ok_or("Archivio senza bin/java")?;
-    let _ = fs::remove_dir_all(&home);
-    unlock(|| fs::rename(inner, &home)).map_err(|e| err("Impossibile installare Java in", &home, e))?;
-    let _ = fs::remove_dir_all(&temp);
-    let _ = fs::remove_file(&archive);
-    launcher(&home).ok_or_else(|| "bin/java assente dopo l'estrazione".into())
-}
-
-/// Percorso manuale, poi Java già presente, poi download.
-pub fn ensure(ver: u32, custom: &str, mc: &Path, onyx: &Path, status: Status) -> Res<PathBuf> {
-    let custom = custom.trim().trim_matches('"');
-    if !custom.is_empty() {
-        let p = PathBuf::from(custom);
-        let found = if p.is_file() { Some(p) } else { launcher(&p).or_else(|| launcher(p.parent()?)) };
-        match found {
-            Some(p) => return Ok(p),
-            None => warn("java", &format!("percorso manuale non valido, uso quello automatico: {custom}")),
-        }
+pub fn ensure(onyx: &Path, progress: Progress) -> Res<PathBuf> {
+    let runtimes = onyx.join("runtimes");
+    let home = runtimes.join("graalvm-25");
+    if let Some(java) = graal(&home) {
+        return Ok(java);
     }
-    if let Some(p) = find(ver, mc, onyx) {
-        return Ok(p);
+    if let Some(java) = home_in(&runtimes, 2).and_then(|h| graal(&h)) {
+        return Ok(java);
     }
     if !cfg!(all(windows, target_arch = "x86_64")) {
-        return Err(format!("Installa Java {ver}: il download automatico è solo per Windows x64"));
+        return Err("Il download automatico di GraalVM 25 è disponibile solo per Windows x64".into());
     }
-    let runtimes = onyx.join("runtimes");
     mkdir(&runtimes)?;
-    for index in 0..6 {
-        status(&format!("Scarico Java {ver} (fonte {})…", index + 1));
-        let result = source(index, ver).and_then(|p| p.map(|p| install(ver, p, &runtimes)).transpose());
+    let (archive, temp) = (runtimes.join("graalvm-25.zip"), runtimes.join("graalvm-25.tmp"));
+    let mut last = String::new();
+    for index in 0..2 {
+        let result = source(index).and_then(|(url, hash)| {
+            progress("Scarico GraalVM 25…", Some(0));
+            let mut shown = 101;
+            download_with(&url, &archive, Some(&hash), &mut |done, total| {
+                let percent = total.map(|t| (done * 100 / t.max(1)) as u32);
+                if percent != Some(shown) {
+                    shown = percent.unwrap_or(101);
+                    progress("Scarico GraalVM 25…", percent);
+                }
+            })?;
+            let _ = fs::remove_dir_all(&temp);
+            unzip(&archive, &temp, progress)?;
+            let inner = home_in(&temp, 3).ok_or("l'archivio non contiene GraalVM 25")?;
+            let _ = fs::remove_dir_all(&home);
+            unlock(|| fs::rename(&inner, &home)).map_err(|e| err("Impossibile installare Java in", &home, e))?;
+            let _ = fs::remove_dir_all(&temp);
+            let _ = fs::remove_file(&archive);
+            graal(&home).ok_or_else(|| "bin/java assente dopo l'estrazione".to_string())
+        });
         match result {
-            Ok(Some(path)) => return Ok(path),
-            Ok(None) => log("java", &format!("fonte {} senza pacchetto per Java {ver}", index + 1)),
-            Err(e) => log("java", &format!("fonte {} fallita: {e}", index + 1)),
+            Ok(java) => return Ok(java),
+            Err(e) => {
+                warn("java", &format!("fonte {}: {e}", index + 1));
+                last = e;
+            }
         }
     }
-    Err(format!("Java {ver} non installabile: controlla la rete (dettagli in launcher.log)"))
+    Err(format!("GraalVM 25 non installabile: {last}"))
 }

@@ -93,6 +93,20 @@ pub fn disable(mods: &Path, file: &str) -> bool {
         .is_ok()
 }
 
+/// Id richiesti e non presenti tra le mod attive.
+pub fn missing(mods: &Path) -> Vec<String> {
+    let jars = scan(mods);
+    let mut out: Vec<String> = jars
+        .iter()
+        .flat_map(|j| &j.needs)
+        .filter(|n| !BUILTIN.contains(&n.as_str()) && !jars.iter().any(|j| j.ids.contains(*n)))
+        .cloned()
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Controllo prima dell'avvio. Restituisce (file, motivo) delle mod disattivate.
 pub fn preflight(mods: &Path, java: u32, record: &Path) -> Vec<(String, String)> {
     // Ripristina ciò che le versioni fino alla 0.5 avevano disattivato senza avvisare.
