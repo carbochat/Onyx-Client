@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 const EXE: &str = if cfg!(windows) { "java.exe" } else { "java" };
@@ -27,6 +28,24 @@ fn major(home: &Path) -> Option<u32> {
     }
     let version = value("JAVA_VERSION=")?;
     version.strip_prefix("1.").unwrap_or(version).split(['.', '-', '+']).next()?.parse().ok()
+}
+
+fn parse_major(version: &str) -> Option<u32> {
+    let version = version.strip_prefix("1.").unwrap_or(version);
+    version.split(['.', '-', '+']).next()?.parse().ok()
+}
+
+/// Ispeziona un runtime selezionato, usando il file release prima di eseguirlo.
+pub fn inspect(path: &Path) -> Option<u32> {
+    let binary = if path.is_dir() { launcher(path)? } else { path.to_path_buf() };
+    let home = binary.parent()?.parent()?;
+    if let Some(version) = major(home) {
+        return Some(version);
+    }
+    let output = Command::new(&binary).arg("-version").output().ok()?;
+    let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let quoted = text.split('"').nth(1)?;
+    parse_major(quoted)
 }
 
 /// Cartelle fino a `depth` livelli che contengono bin/java.
@@ -145,19 +164,24 @@ fn install(ver: u32, package: Package, runtimes: &Path) -> Res<PathBuf> {
 }
 
 /// Percorso manuale, poi Java già presente, poi download.
-pub fn ensure(ver: u32, custom: &str, mc: &Path, onyx: &Path, status: Status) -> Res<PathBuf> {
+pub fn ensure(ver: u32, custom: &str, manual: bool, mc: &Path, onyx: &Path, status: Status) -> Res<PathBuf> {
     let custom = custom.trim().trim_matches('"');
     if !custom.is_empty() {
         let p = PathBuf::from(custom);
         let found = if p.is_file() { Some(p) } else { launcher(&p).or_else(|| launcher(p.parent()?)) };
         match found {
-            Some(p) => return Ok(p),
-            None => warn("java", &format!("percorso manuale non valido, uso quello automatico: {custom}")),
+            Some(p) if inspect(&p).is_some() => return Ok(p),
+            _ if manual => return Err(format!("javaw.exe manuale non valido o versione non rilevabile: {custom}")),
+            _ => warn("java", &format!("percorso manuale non valido, uso quello automatico: {custom}")),
         }
+    }
+    if manual {
+        return Err("Seleziona un javaw.exe valido per la modalità manuale".into());
     }
     if let Some(p) = find(ver, mc, onyx) {
         return Ok(p);
     }
+
     if !cfg!(all(windows, target_arch = "x86_64")) {
         return Err(format!("Installa Java {ver}: il download automatico è solo per Windows x64"));
     }
@@ -173,4 +197,14 @@ pub fn ensure(ver: u32, custom: &str, mc: &Path, onyx: &Path, status: Status) ->
         }
     }
     Err(format!("Java {ver} non installabile: controlla la rete (dettagli in launcher.log)"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parses_legacy_and_modern_java_versions() {
+        assert_eq!(super::parse_major("1.8.0_402"), Some(8));
+        assert_eq!(super::parse_major("17.0.12+7"), Some(17));
+        assert_eq!(super::parse_major("25-ea"), Some(25));
+    }
 }

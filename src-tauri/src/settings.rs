@@ -10,6 +10,7 @@ pub struct Config {
     pub xms_mb: u32,
     pub xmx_mb: u32,
     pub javaw: String,
+    pub java_mode: String,
     pub jvm_args: String,
     pub game_args: String,
     pub env: String,
@@ -43,11 +44,109 @@ pub fn effective(instance: &str) -> Config {
     let mut c = s.global;
     if let Some(o) = s.instances.remove(instance) {
         macro_rules! text { ($($f:ident),*) => { $(if !o.$f.trim().is_empty() { c.$f = o.$f; })* } }
-        text!(javaw, jvm_args, game_args, env, pre_launch, wrapper, post_exit);
+        text!(javaw, java_mode, jvm_args, game_args, env, pre_launch, wrapper, post_exit);
         if o.xms_mb > 0 { c.xms_mb = o.xms_mb; }
         if o.xmx_mb > 0 { c.xmx_mb = o.xmx_mb; }
     }
     c
+}
+
+#[derive(Serialize)]
+pub struct RuntimeInfo {
+    pub java_path: String,
+    pub java_major: u32,
+    pub loader: String,
+    pub loader_ready: bool,
+    pub warning: String,
+}
+
+pub struct Selection {
+    pub config: Config,
+    pub java_path: String,
+    pub java_major: u32,
+    pub manual: bool,
+    pub profile: &'static str,
+}
+
+fn profile_for(major: u32) -> &'static str {
+    if major == 8 { "legacy" } else { "ornithe" }
+}
+
+fn requested_major(mode: &str) -> Res<Option<u32>> {
+    match mode {
+        "auto" | "" => Ok(Some(25)),
+        "manual" => Ok(None),
+        value => value.parse::<u32>().ok().filter(|v| matches!(v, 8 | 17 | 21 | 25))
+            .map(Some).ok_or_else(|| format!("Modalità Java non valida: {value}")),
+    }
+}
+
+/// Risolve runtime e configurazione per il profilo attivo senza installare Java.
+pub fn select_runtime(mode: &str, play_java: &str) -> Res<Selection> {
+    let automatic = mode == "auto" || mode.is_empty();
+    let mut selected_mode = mode.to_string();
+    let mut profile = if requested_major(mode)? == Some(8) { "legacy" } else { "ornithe" };
+    for _ in 0..3 {
+        let config = effective(profile);
+        if automatic && !config.java_mode.trim().is_empty() {
+            selected_mode = config.java_mode.clone();
+        }
+        let desired = requested_major(&selected_mode)?;
+        let path = (if selected_mode == "manual" && !play_java.trim().is_empty() {
+            play_java.trim()
+        } else if config.javaw.trim().is_empty() {
+            play_java.trim()
+        } else {
+            config.javaw.trim()
+        }).to_string();
+        let java_major = if !path.is_empty() {
+            java::inspect(Path::new(&path)).ok_or_else(|| format!("Impossibile rilevare la versione Java da: {path}"))?
+        } else {
+            desired.ok_or_else(|| "La modalità manuale richiede un javaw.exe".to_string())?
+        };
+        let detected_profile = profile_for(java_major);
+        if detected_profile == profile {
+            return Ok(Selection {
+                config,
+                java_path: path,
+                java_major,
+                manual: selected_mode == "manual",
+                profile,
+            });
+        }
+        profile = detected_profile;
+    }
+    Err("La configurazione Java dell'istanza non converge su un runtime".into())
+}
+
+#[tauri::command]
+pub async fn runtime_info(java_mode: String, java_path: String) -> Res<RuntimeInfo> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let selection = select_runtime(&java_mode, &java_path)?;
+        let onyx = onyx_dir()?;
+        let (loader, profile_path) = if selection.profile == "legacy" {
+            ("legacy-fabric", onyx.join("versions/legacy-fabric-1.8.9/profile.json"))
+        } else {
+            ("ornithe", onyx.join("versions/ornithe-1.8.9/profile.json"))
+        };
+        let loader_ready = read_json(&profile_path).is_ok_and(|v| {
+            v["mainClass"].as_str().is_some_and(|s| s.contains("Knot")) && v["libraries"].is_array()
+        });
+        let warning = if selection.java_major >= 17 && loader == "legacy-fabric" {
+            "Java 17+ può essere incompatibile con mod legacy".into()
+        } else if !loader_ready {
+            "VANILLA (nessun modloader installato)".into()
+        } else {
+            String::new()
+        };
+        Ok(RuntimeInfo {
+            java_path: selection.java_path,
+            java_major: selection.java_major,
+            loader: loader.into(),
+            loader_ready,
+            warning,
+        })
+    }).await.map_err(|e| e.to_string())?
 }
 
 /// Divide una riga in argomenti; le virgolette doppie raggruppano gli spazi.
@@ -147,7 +246,7 @@ pub fn clear_cache() -> Res<()> {
 #[tauri::command]
 pub async fn detect_java(instance: String) -> Res<String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let ver = if instance == "legacy" { 8 } else { 25 };
+        let ver = if matches!(instance.as_str(), "legacy" | "legacy-fabric" | "fabric") { 8 } else { 25 };
         java::find(ver, &data_dir()?.join(".minecraft"), &onyx_dir()?)
             .map(|p| p.to_string_lossy().into_owned())
             .ok_or_else(|| format!("Java {ver} non trovato: verrà scaricato all'avvio"))

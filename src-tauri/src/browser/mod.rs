@@ -41,20 +41,23 @@ pub struct InstallResult {
 pub struct Target {
     pub game_version: &'static str,
     pub loaders: &'static [&'static str],
+    pub java_major: u32,
     pub mods: PathBuf,
 }
 
-fn target(instance: &str) -> Res<Target> {
+fn target(instance: &str, java_major: u32) -> Res<Target> {
     let (loaders, dir): (&[&str], _) = match instance {
-        "legacy" => (&["legacy-fabric", "fabric"], "mods-legacy"),
+        "legacy" | "legacy-fabric" => (&["legacy-fabric", "fabric"], "mods-legacy"),
+        "fabric" => (&["fabric", "legacy-fabric"], "mods-legacy"),
+        "vanilla" => (&["ornithe", "legacy-fabric", "fabric"], "mods"),
         _ => (&["ornithe"], "mods"),
     };
-    Ok(Target { game_version: "1.8.9", loaders, mods: onyx_dir()?.join(dir) })
+    Ok(Target { game_version: "1.8.9", loaders, java_major, mods: onyx_dir()?.join(dir) })
 }
 
 #[tauri::command]
-pub async fn search_mods(provider: Provider, instance: String, query: String) -> Res<Vec<Project>> {
-    let target = target(&instance)?;
+pub async fn search_mods(provider: Provider, instance: String, java_major: u32, query: String) -> Res<Vec<Project>> {
+    let target = target(&instance, java_major)?;
     match provider {
         Provider::Modrinth => modrinth::search(&target, &query).await,
     }
@@ -67,8 +70,8 @@ fn report(target: &Target, result: Res<InstallResult>) -> Res<InstallResult> {
 }
 
 #[tauri::command]
-pub async fn install_mod(provider: Provider, instance: String, id: String) -> Res<InstallResult> {
-    let target = target(&instance)?;
+pub async fn install_mod(provider: Provider, instance: String, java_major: u32, id: String) -> Res<InstallResult> {
+    let target = target(&instance, java_major)?;
     mkdir(&target.mods)?;
     let result = match provider {
         Provider::Modrinth => modrinth::install(&target, id).await,
@@ -77,8 +80,8 @@ pub async fn install_mod(provider: Provider, instance: String, id: String) -> Re
 }
 
 #[tauri::command]
-pub async fn force_install_mod(provider: Provider, instance: String, id: String, version_id: String) -> Res<InstallResult> {
-    let target = target(&instance)?;
+pub async fn force_install_mod(provider: Provider, instance: String, java_major: u32, id: String, version_id: String) -> Res<InstallResult> {
+    let target = target(&instance, java_major)?;
     mkdir(&target.mods)?;
     let result = match provider {
         Provider::Modrinth => modrinth::force(&target, id, version_id).await,

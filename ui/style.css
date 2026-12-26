@@ -22,7 +22,7 @@ label{display:flex;justify-content:space-between;color:var(--muted)}
 .seg label:has(:checked){background:var(--line);color:var(--accent)}
 .seg label:has(:focus-visible){outline:2px solid var(--accent)}
 output{color:var(--accent)}
-#nick,#java,#javamode{width:100%;padding:9px 12px;background:var(--bg);color:var(--accent);border:1px solid var(--line);border-radius:6px;font:inherit;user-select:text}
+#nick,#java,#javamode,#java_mode{width:100%;padding:9px 12px;background:var(--bg);color:var(--accent);border:1px solid var(--line);border-radius:6px;font:inherit;user-select:text}
 input[type=range],input[type=checkbox]{accent-color:var(--accent)}
 .small{padding:6px 12px}
 .bar span{color:var(--muted)}
@@ -40,7 +40,7 @@ body.drag #files-view{border:1px dashed var(--accent)}
 #alert span{flex-basis:100%;overflow-wrap:anywhere}
 
 /* Layout desktop */
-body{display:grid;grid-template:"head main" auto "nav main" 1fr "nav alert" auto "nav play" auto "nav status" auto/220px 1fr;gap:14px 24px;padding:0 24px 16px 0;background:radial-gradient(900px 500px at 80% -10%,#23232a,var(--bg))}
+body{display:grid;grid-template:"head main" auto "nav main" 1fr "nav alert" auto "nav play" auto "nav status" auto "badge status" auto/220px 1fr;gap:14px 24px;padding:0 24px 16px 0;background:radial-gradient(900px 500px at 80% -10%,#23232a,var(--bg))}
 header,nav{background:var(--card);border-right:1px solid var(--line);margin-bottom:-16px}
 header{grid-area:head;flex-wrap:wrap;padding:24px 20px 12px}
 header small{color:var(--muted);width:100%}
@@ -51,6 +51,8 @@ main{grid-area:main;margin-top:24px;padding:28px;gap:12px;background:rgba(18,18,
 #alert{grid-area:alert}
 #play{grid-area:play;justify-self:center;width:min(420px,100%);padding:20px;font-size:22px}
 #status{grid-area:status;height:56px;text-align:center}
+#runtime-badge{grid-area:badge;align-self:center;justify-self:center;width:220px;padding:8px;color:#f87171;text-align:center;font-size:12px;overflow-wrap:anywhere}
+#runtime-badge.ready{color:#86efac}
 #setup{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line);border-radius:8px;line-height:1.5}
 #clientid{padding:9px 12px;background:var(--bg);color:var(--accent);border:1px solid var(--line);border-radius:6px;font:inherit;user-select:text}
 .field,textarea{width:100%;padding:9px 12px;background:var(--bg);color:var(--accent);border:1px solid var(--line);border-radius:6px;font:inherit;user-select:text}
