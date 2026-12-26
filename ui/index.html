@@ -16,6 +16,8 @@
   <button role="tab" data-tab="play" aria-selected="true">Gioca</button>
   <button role="tab" data-tab="mods" aria-selected="false">Mod</button>
   <button role="tab" data-tab="packs" aria-selected="false">Texture</button>
+  <button role="tab" data-tab="browse" aria-selected="false">Mod Browser</button>
+  <button role="tab" data-tab="settings" aria-selected="false" data-i18n="settings">Impostazioni</button>
 </nav>
 <main id="play-view">
   <div class="seg">
@@ -52,6 +54,45 @@
   <div class="bar"><span id="hint"></span><button id="add" class="small">Aggiungi</button></div>
   <ul id="list"></ul>
 </main>
+<main id="browse-view" hidden>
+  <div class="bar"><input id="query" class="field" placeholder="Cerca su Modrinth" spellcheck="false"><button id="search" class="small" data-i18n="search">Cerca</button></div>
+  <span id="target"></span>
+  <ul id="results"></ul>
+</main>
+<main id="settings-view" hidden>
+  <div class="bar">
+    <div class="sub"><button data-sub="java" class="small on">Java</button><button data-sub="env" class="small" data-i18n="env_tab">Ambiente</button><button data-sub="general" class="small" data-i18n="general">Generale</button></div>
+    <select id="scope" class="field"><option value="" data-i18n="global">Globale</option><option value="ornithe">Ornithe</option><option value="legacy">Legacy Fabric</option></select>
+  </div>
+  <section data-page="java">
+    <label for="xms_mb">-Xms (MB)</label><input id="xms_mb" data-key="xms_mb" class="field" type="number" min="0" step="256">
+    <label for="xmx_mb">-Xmx (MB)</label><input id="xmx_mb" data-key="xmx_mb" class="field" type="number" min="0" step="256">
+    <label for="javaw">javaw.exe</label>
+    <div class="bar"><input id="javaw" data-key="javaw" class="field" spellcheck="false"><button id="detect" class="small" data-i18n="detect">Rileva</button></div>
+    <label for="jvm_args" data-i18n="jvm_args">Argomenti JVM</label>
+    <textarea id="jvm_args" data-key="jvm_args" rows="2" spellcheck="false"></textarea>
+    <label for="game_args" data-i18n="game_args">Argomenti di gioco</label>
+    <textarea id="game_args" data-key="game_args" rows="2" spellcheck="false"></textarea>
+  </section>
+  <section data-page="env" hidden>
+    <label for="env" data-i18n="env">Variabili d’ambiente (CHIAVE=VALORE)</label>
+    <textarea id="env" data-key="env" rows="2" spellcheck="false"></textarea>
+    <label for="pre_launch" data-i18n="pre_launch">Comando pre-avvio</label>
+    <textarea id="pre_launch" data-key="pre_launch" rows="2" spellcheck="false"></textarea>
+    <label for="wrapper" data-i18n="wrapper">Wrapper</label>
+    <textarea id="wrapper" data-key="wrapper" rows="2" spellcheck="false"></textarea>
+    <label for="post_exit" data-i18n="post_exit">Comando dopo la chiusura</label>
+    <textarea id="post_exit" data-key="post_exit" rows="2" spellcheck="false"></textarea>
+  </section>
+  <section data-page="general" hidden>
+    <label for="lang" data-i18n="lang">Lingua</label>
+    <select id="lang" class="field"><option value="it">Italiano</option><option value="en">English</option></select>
+    <ul id="storage"></ul>
+    <button id="clear" class="small" data-i18n="clear">Svuota cache</button>
+  </section>
+  <p data-i18n="inherit">Campo vuoto o 0: usa il valore globale o quello predefinito.</p>
+  <button id="save" class="small" data-i18n="save">Salva</button>
+</main>
 <div id="alert" role="alert" hidden>
   <span id="alert-text"></span>
   <button id="go-offline" class="small">Gioca offline</button>
@@ -60,5 +101,6 @@
 <button id="play">GIOCA 1.8.9</button>
 <p id="status" role="status">Pronto</p>
 <script src="main.js"></script>
+<script src="extra.js"></script>
 </body>
 </html>

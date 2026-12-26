@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod auth;
+mod browser;
+mod settings;
 mod deps;
 mod files;
 mod install;
@@ -58,6 +60,16 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
 
     let first = if install::is_modern(&java_mode, &onyx) { "ornithe" } else { "legacy" };
     // Se un tentativo non apre la finestra si scende: mod, loader senza mod, vanilla (Java 8).
+    let config = settings::effective(first);
+    if !config.pre_launch.trim().is_empty() {
+        status("Eseguo il comando pre-avvio…");
+        let exit = settings::shell(&config.pre_launch, &onyx, &config.env)
+            .status()
+            .map_err(|e| format!("Comando pre-avvio non eseguibile: {e}"))?;
+        if !exit.success() {
+            return Err(format!("Comando pre-avvio fallito ({exit})"));
+        }
+    }
     let mut failures = Vec::new();
     let mod_count = std::cell::Cell::new(None);
     for (profile, with_mods) in [(first, true), (first, false), ("vanilla", false)] {
@@ -69,7 +81,8 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
                 let _ = fs::write(&last, profile);
             }
             let major = if profile == "ornithe" { 25 } else { 8 };
-            let java = java::ensure(major, &java_path, &mc, &onyx, &status)?;
+            let custom = if config.javaw.trim().is_empty() { &java_path } else { &config.javaw };
+            let java = java::ensure(major, custom, &mc, &onyx, &status)?;
             let game = install::prepare(&mc, &onyx, profile, &status)?;
             let classpath = env::join_paths(&game.classpath).map_err(|e| format!("Classpath non valido: {e}"))?;
             log("avvio", &format!("profilo={profile} mod={with_mods} java={} mainClass={}", java.display(), game.main_class));
@@ -78,11 +91,23 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
                 (true, "legacy") => Some(onyx.join("mods-legacy")),
                 _ => None,
             };
-            let mut cmd = Command::new(&java);
+            let wrapper = settings::split_args(&config.wrapper);
+            let mut cmd = match wrapper.split_first() {
+                Some((program, args)) => {
+                    let mut c = Command::new(program);
+                    c.args(args).arg(&java);
+                    c
+                }
+                None => Command::new(&java),
+            };
             cmd.env_remove("JAVA_TOOL_OPTIONS").env_remove("_JAVA_OPTIONS").env_remove("JDK_JAVA_OPTIONS");
+            cmd.envs(settings::env_pairs(&config.env));
+            let xmx = if config.xmx_mb > 0 { config.xmx_mb.max(512) } else { ram.clamp(2, 8) * 1024 };
+            let xms = if config.xms_mb > 0 { config.xms_mb } else { 512 }.min(xmx);
             cmd.args([
-                "-Xms512M".to_string(),
-                format!("-Xmx{}G", ram.clamp(2, 8)),
+                format!("-Xms{xms}M"),
+                format!("-Xmx{xmx}M"),
+                "-Djava.net.preferIPv4Stack=true".into(),
                 "-XX:+UseG1GC".into(),
                 "-XX:MaxGCPauseMillis=32".into(),
                 "-XX:+ParallelRefProcEnabled".into(),
@@ -92,6 +117,8 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
             .args((profile == "ornithe").then_some("--enable-native-access=ALL-UNNAMED"))
             .args(mods_dir.filter(|_| profile != "vanilla").map(|d| format!("-Dfabric.modsFolder={}", d.display())))
             .arg(format!("-Djava.library.path={}", game.natives.display()))
+            // Dopo i predefiniti, così gli argomenti utente hanno la precedenza.
+            .args(settings::split_args(&config.jvm_args))
             .arg("-cp")
             .arg(classpath)
             .arg(&game.main_class)
@@ -103,16 +130,37 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
             .arg(&onyx)
             .arg("--assetsDir")
             .arg(&game.assets)
+            .args(settings::split_args(&config.game_args))
             .current_dir(&onyx);
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
                 cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
             }
+            // Il token di sessione non finisce mai nel log.
+            let mut hide = false;
+            let shown: Vec<String> = cmd
+                .get_args()
+                .map(|a| {
+                    let a = a.to_string_lossy();
+                    let out = if hide { "***".into() } else { format!("{a:?}") };
+                    hide = a == "--accessToken";
+                    out
+                })
+                .collect();
+            log("avvio", &format!("javaw={}", java.display()));
+            log("avvio", &format!("programma={:?} args={}", cmd.get_program(), shown.join(" ")));
             status("Avvio Java, attendo la finestra di Minecraft…");
             // logs/latest.log è di log4j: l'output del processo va in un file separato.
             let output = logs.join(format!("game-{profile}{}.log", if with_mods { "-mod" } else { "" }));
-            watch::run(&mut cmd, &output, Duration::from_secs(180), Duration::from_secs(8))?;
+            let (post, env, dir) = (config.post_exit.clone(), config.env.clone(), onyx.clone());
+            watch::run(&mut cmd, &output, Duration::from_secs(180), Duration::from_secs(8), move || {
+                if !post.trim().is_empty() {
+                    if let Err(e) = settings::shell(&post, &dir, &env).status() {
+                        warn("post-exit", &e.to_string());
+                    }
+                }
+            })?;
             match watch::loaded_mods(&output).filter(|_| with_mods) {
                 Some((n, list)) => {
                     log("mod", &format!("profilo {profile}: {n} mod caricate: {list}"));
@@ -216,7 +264,7 @@ async fn pick_files(app: AppHandle, kind: Kind) -> Res<usize> {
 
 #[tauri::command]
 fn toggle_file(kind: Kind, name: String, enabled: bool) -> Res<()> {
-    files::toggle(kind, &name, enabled)
+    files::toggle(kind, &name, enabled).inspect_err(|e| log("mod", e))
 }
 
 #[tauri::command]
@@ -236,6 +284,13 @@ fn main() {
             launch_minecraft,
             account,
             ms_login,
+            settings::get_settings,
+            settings::save_settings,
+            settings::storage_info,
+            settings::clear_cache,
+            settings::detect_java,
+            browser::search_mods,
+            browser::install_mod,
             ms_setup,
             ms_portal,
             ms_logout,

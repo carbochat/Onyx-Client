@@ -149,17 +149,23 @@ pub fn add(kind: Kind, paths: &[PathBuf]) -> Res<usize> {
 }
 
 pub fn toggle(kind: Kind, name: &str, enabled: bool) -> Res<()> {
-    let from = file(kind, name)?;
     if kind == Kind::Packs {
+        file(kind, name)?;
         return set_pack(name, enabled);
     }
     let base = name.strip_suffix(".disabled").unwrap_or(name);
-    let to = file(kind, &if enabled { base.into() } else { format!("{base}.disabled") })?;
-    if from == to {
+    let (on, off) = (file(kind, base)?, file(kind, &format!("{base}.disabled"))?);
+    let (from, to) = if enabled { (off, on) } else { (on, off) };
+    // Già nello stato richiesto.
+    if !from.exists() && to.exists() {
         return Ok(());
     }
-    let _ = fs::remove_file(&to);
-    unlock(|| fs::rename(&from, &to)).map_err(|e| err("Impossibile rinominare (gioco aperto?)", &from, e))
+    if to.exists() {
+        fs::remove_file(&to).map_err(|e| err("Impossibile sostituire", &to, e))?;
+    }
+    unlock(|| fs::rename(&from, &to)).map_err(|e| err("Impossibile rinominare (gioco aperto?)", &from, e))?;
+    log("mod", &format!("{base}: {}", if enabled { "attivata" } else { "disattivata" }));
+    Ok(())
 }
 
 pub fn delete(kind: Kind, name: &str) -> Res<()> {

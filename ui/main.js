@@ -101,7 +101,7 @@ listen("status", ({ payload }) => status(payload));
 const filesKind = () => (tab === "mods" && $("javamode").value === "8" ? "legacy" : tab);
 
 async function refresh() {
-  if (tab === "play") return;
+  if (tab !== "mods" && tab !== "packs") return;
   const kind = filesKind();
   const files = await invoke("list_files", { kind });
   if (kind !== filesKind()) return;
@@ -113,14 +113,19 @@ async function refresh() {
       box.type = "checkbox";
       box.checked = enabled;
       box.ariaLabel = `Attiva ${name}`;
-      box.onchange = () =>
+      box.onchange = () => {
+        const wanted = box.checked;
+        // La spunta cambia solo quando il file è stato davvero rinominato.
+        box.checked = !wanted;
+        box.disabled = true;
         attempt(async () => {
           try {
-            await invoke("toggle_file", { kind, name, enabled: box.checked });
+            await invoke("toggle_file", { kind, name, enabled: wanted });
           } finally {
             await refresh();
           }
         });
+      };
       const label = document.createElement("span");
       label.textContent = name.replace(/\.disabled$/, "");
       const del = document.createElement("button");
@@ -152,7 +157,10 @@ document.querySelectorAll("[data-tab]").forEach((b) =>
     tab = b.dataset.tab;
     document.querySelectorAll("[data-tab]").forEach((o) => o.setAttribute("aria-selected", o === b));
     $("play-view").hidden = tab !== "play";
-    $("files-view").hidden = tab === "play";
+    $("files-view").hidden = tab !== "mods" && tab !== "packs";
+    $("browse-view").hidden = tab !== "browse";
+    $("settings-view").hidden = tab !== "settings";
+    document.dispatchEvent(new CustomEvent("tab", { detail: tab }));
     $("hint").textContent = `Trascina qui i file ${tab === "mods" ? ".jar" : ".zip"}`;
     $("list").replaceChildren();
     attempt(refresh);
@@ -168,7 +176,7 @@ listen("tauri://drag-enter", () => document.body.classList.add("drag"));
 listen("tauri://drag-leave", () => document.body.classList.remove("drag"));
 listen("tauri://drag-drop", ({ payload }) => {
   document.body.classList.remove("drag");
-  if (tab !== "play") attempt(async () => added(await invoke("add_files", { kind: filesKind(), paths: payload.paths })));
+  if (tab === "mods" || tab === "packs") attempt(async () => added(await invoke("add_files", { kind: filesKind(), paths: payload.paths })));
 });
 
 async function play(forceOffline = false) {

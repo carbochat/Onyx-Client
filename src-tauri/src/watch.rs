@@ -53,7 +53,13 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
-pub fn run(cmd: &mut Command, log_path: &Path, timeout: Duration, settle: Duration) -> Res<()> {
+pub fn run(
+    cmd: &mut Command,
+    log_path: &Path,
+    timeout: Duration,
+    settle: Duration,
+    on_exit: impl FnOnce() + Send + 'static,
+) -> Res<()> {
     let out = fs::File::create(log_path).map_err(|e| err("Impossibile creare", log_path, e))?;
     let errors = out.try_clone().map_err(|e| err("Impossibile aprire", log_path, e))?;
     let mut child = cmd
@@ -87,9 +93,12 @@ pub fn run(cmd: &mut Command, log_path: &Path, timeout: Duration, settle: Durati
             return Err(format!("Nessuna finestra dopo {} s: {}", timeout.as_secs(), reason(&text)));
         }
     }
-    thread::spawn(move || match child.wait() {
-        Ok(s) => log("gioco", &format!("chiuso con {s}")),
-        Err(e) => log("gioco", &e.to_string()),
+    thread::spawn(move || {
+        match child.wait() {
+            Ok(s) => log("gioco", &format!("chiuso con {s}")),
+            Err(e) => log("gioco", &e.to_string()),
+        }
+        on_exit();
     });
     Ok(())
 }
@@ -101,7 +110,7 @@ mod tests {
     fn case(name: &str, script: &str) -> Res<()> {
         let path = std::env::temp_dir().join(format!("onyx-watch-{name}.log"));
         let ms = Duration::from_millis;
-        run(Command::new("sh").args(["-c", script]), &path, ms(1500), ms(600))
+        run(Command::new("sh").args(["-c", script]), &path, ms(1500), ms(600), || {})
     }
 
     #[test]

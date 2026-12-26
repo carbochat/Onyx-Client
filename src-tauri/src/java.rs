@@ -42,7 +42,7 @@ fn homes(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn find(ver: u32, mc: &Path, onyx: &Path) -> Option<PathBuf> {
+pub fn find(ver: u32, mc: &Path, onyx: &Path) -> Option<PathBuf> {
     let mut found = Vec::new();
     for dir in ["runtimes", "runtime"] {
         homes(&onyx.join(dir), 3, &mut found);

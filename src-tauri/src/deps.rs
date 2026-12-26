@@ -1,4 +1,4 @@
-//! Disattiva le mod con dipendenze mancanti, che bloccherebbero l'avvio del loader.
+//! Segnala le dipendenze mancanti. Non disattiva mai mod: fa fede lo stato su disco.
 use crate::util::*;
 use serde_json::Value;
 use std::{
@@ -30,65 +30,44 @@ fn read<R: Read + Seek>(reader: R, ids: &mut HashSet<String>, depth: u8) -> Opti
 }
 
 pub fn check(mods: &Path, record: &Path) {
-    // Riattiva quelle disattivate in precedenza: la dipendenza può essere arrivata.
+    // Le versioni fino alla 0.5 disattivavano le mod da sole: le ripristina una volta.
     for name in fs::read_to_string(record).unwrap_or_default().lines() {
         let off = mods.join(format!("{name}.disabled"));
         if off.exists() && !mods.join(name).exists() {
             let _ = fs::rename(off, mods.join(name));
         }
     }
-    let mut disabled = Vec::new();
-    loop {
-        let mut ids = HashSet::new();
-        let jars: Vec<(PathBuf, Vec<String>)> = fs::read_dir(mods)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "jar"))
-            .filter_map(|p| {
-                let needs = read(fs::File::open(&p).ok()?, &mut ids, 0)?;
-                Some((p, needs))
-            })
-            .collect();
-        let broken = jars.iter().find_map(|(path, needs)| {
-            let missing = needs.iter().find(|n| !ids.contains(*n) && !BUILTIN.contains(&n.as_str()))?;
-            Some((path, missing))
-        });
-        let Some((path, missing)) = broken else { break };
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { break };
-        warn("mod", &format!("{name} disattivata: manca la dipendenza {missing}"));
-        let off = mods.join(format!("{name}.disabled"));
-        let _ = fs::remove_file(&off);
-        if unlock(|| fs::rename(path, &off)).is_err() {
-            break;
+    let _ = fs::remove_file(record);
+    let mut ids = HashSet::new();
+    let jars: Vec<(PathBuf, Vec<String>)> = fs::read_dir(mods)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jar"))
+        .filter_map(|p| {
+            let needs = read(fs::File::open(&p).ok()?, &mut ids, 0)?;
+            Some((p, needs))
+        })
+        .collect();
+    for (path, needs) in &jars {
+        for missing in needs.iter().filter(|n| !ids.contains(*n) && !BUILTIN.contains(&n.as_str())) {
+            warn("mod", &format!("{}: dipendenza non trovata: {missing}", path.display()));
         }
-        disabled.push(name.to_string());
     }
-    let _ = fs::write(record, disabled.join("\n"));
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-
     #[test]
-    fn disables_and_restores() {
+    fn restores_auto_disabled() {
         let dir = std::env::temp_dir().join("onyx-deps-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let make = |name: &str, json: &str| {
-            let mut z = zip::ZipWriter::new(std::fs::File::create(dir.join(name)).unwrap());
-            z.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
-            z.write_all(json.as_bytes()).unwrap();
-            z.finish().unwrap();
-        };
-        make("a.jar", r#"{"id":"a","depends":{"b":"*","minecraft":"*"}}"#);
+        std::fs::write(dir.join("a+1.jar.disabled"), "x").unwrap();
         let record = dir.join("record.txt");
+        std::fs::write(&record, "a+1.jar").unwrap();
         super::check(&dir, &record);
-        assert!(dir.join("a.jar.disabled").exists());
-        make("b.jar", r#"{"id":"b"}"#);
-        super::check(&dir, &record);
-        assert!(dir.join("a.jar").exists());
+        assert!(dir.join("a+1.jar").exists() && !record.exists());
     }
 }

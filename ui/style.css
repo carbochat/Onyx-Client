@@ -53,3 +53,10 @@ main{grid-area:main;margin-top:24px;padding:28px;gap:12px;background:rgba(18,18,
 #status{grid-area:status;height:56px;text-align:center}
 #setup{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line);border-radius:8px;line-height:1.5}
 #clientid{padding:9px 12px;background:var(--bg);color:var(--accent);border:1px solid var(--line);border-radius:6px;font:inherit;user-select:text}
+.field,textarea{width:100%;padding:9px 12px;background:var(--bg);color:var(--accent);border:1px solid var(--line);border-radius:6px;font:inherit;user-select:text}
+textarea{resize:vertical;font-family:Consolas,monospace}
+select.field{width:auto;min-width:160px}
+section{display:flex;flex-direction:column;gap:8px;flex-shrink:0}
+.sub{display:flex;gap:6px}
+.sub .on{background:var(--line)}
+#results li span small,#storage li span small{display:block;color:var(--muted)}
