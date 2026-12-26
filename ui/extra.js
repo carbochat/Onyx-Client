@@ -5,11 +5,12 @@ const DICT = {
     detect: "Detect", jvm_args: "JVM arguments", game_args: "Game arguments", env: "Environment variables (KEY=VALUE)",
     pre_launch: "Pre-launch command", wrapper: "Wrapper", post_exit: "Post-exit command", lang: "Language",
     clear: "Clear cache", save: "Save", inherit: "Empty or 0: use the global or default value.",
-    install: "Install", saved: "Settings saved", data: "Data", java: "Java runtimes", cache: "Cache",
+    all: "All", problems: "Errors and warnings", errors: "Errors only", copy: "Copy", wipe: "Clear", copied: "Copied",
+    force: "Download latest 1.8.9 (force)", install: "Install", saved: "Settings saved", data: "Data", java: "Java runtimes", cache: "Cache",
     ornithe: "Ornithe mods", legacy: "Legacy Fabric mods",
   },
   it: {
-    install: "Installa", saved: "Impostazioni salvate", data: "Dati", java: "Runtime Java", cache: "Cache",
+    copied: "Copiato", force: "Scarica ultima 1.8.9 (forza)", install: "Installa", saved: "Impostazioni salvate", data: "Dati", java: "Runtime Java", cache: "Cache",
     ornithe: "Mod Ornithe", legacy: "Mod Legacy Fabric",
   },
 };
@@ -48,19 +49,36 @@ async function search() {
       const li = row(`${mod.title} · ${mod.author}${mod.check_loader ? " · ⚠ Verifica loader" : ""}`, `${mod.description} (${mod.downloads.toLocaleString()} download)`);
       const button = document.createElement("button");
       button.textContent = tr("install");
-      button.onclick = () =>
+      // Esegue l'installazione e aggiorna subito la lista mod.
+      const run = (control, command, extra) =>
         attempt(async () => {
-          button.disabled = true;
+          control.disabled = true;
           try {
-            const files = await invoke("install_mod", { provider: "modrinth", instance: target, id: mod.id });
-            status(files.length ? `+ ${files.join(", ")}` : `${mod.title}: ✓`);
-            button.textContent = "✓";
+            const result = await invoke(command, { provider: "modrinth", instance: target, id: mod.id, ...extra });
+            if (result.requires_force) {
+              offer(result.fallback_version);
+              return;
+            }
+            const missing = result.missing.length ? ` · mancanti: ${result.missing.join(", ")}` : "";
+            status(`${mod.title}: ${result.installed.join(", ") || "✓"}${missing}`);
+            control.textContent = "✓";
             await refresh();
           } catch (e) {
-            button.disabled = false;
+            control.disabled = false;
             throw e;
           }
         });
+      const offer = (version) => {
+        const force = document.createElement("button");
+        const latest = version.game_versions.includes("1.8.9");
+        // Se non esiste nessuna build 1.8.9 lo dice sul pulsante.
+        force.textContent = latest ? tr("force") : `${tr("force").replace("1.8.9", version.game_versions.at(-1) ?? "?")}`;
+        force.title = `${version.number} · ${version.loaders.join(", ")}`;
+        force.onclick = () => run(force, "force_install_mod", { versionId: version.version_id });
+        status(`${mod.title}: ⚠ ${version.loaders.join(", ")} ${version.number}`);
+        button.replaceWith(force);
+      };
+      button.onclick = () => run(button, "install_mod", {});
       li.append(button);
       return li;
     }),
@@ -123,7 +141,45 @@ document.querySelectorAll("[data-sub]").forEach((button) =>
     document.querySelectorAll("[data-page]").forEach((p) => (p.hidden = p.dataset.page !== button.dataset.sub));
   }),
 );
+// --- Console ---
+let logText = "";
+let shownLog = null;
+let timer = null;
+const paintLog = () => {
+  const level = $("level").value;
+  const wanted = level === "errors" ? /ERRORE|\[panic\]/ : level === "problems" ? /ERRORE|AVVISO|\[panic\]/ : null;
+  const text = wanted ? logText.split("\n").filter((l) => wanted.test(l)).join("\n") : logText;
+  // Ridisegna solo se cambia, per non perdere la selezione.
+  if (text === shownLog) return;
+  const box = $("log");
+  const bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  box.textContent = shownLog = text;
+  if (bottom) box.scrollTop = box.scrollHeight;
+};
+const loadLog = async () => {
+  logText = await invoke("read_log");
+  paintLog();
+};
+$("level").addEventListener("change", paintLog);
+$("copy").addEventListener("click", () =>
+  attempt(async () => {
+    await navigator.clipboard.writeText($("log").textContent);
+    status(tr("copied"));
+  }),
+);
+$("wipe").addEventListener("click", () =>
+  attempt(async () => {
+    await invoke("clear_log");
+    await loadLog();
+  }),
+);
+
 document.addEventListener("tab", ({ detail }) => {
+  clearInterval(timer);
+  if (detail === "console") {
+    attempt(loadLog);
+    timer = setInterval(() => attempt(loadLog), 2000);
+  }
   if (detail === "browse") attempt(search);
   if (detail === "settings") attempt(storage);
 });

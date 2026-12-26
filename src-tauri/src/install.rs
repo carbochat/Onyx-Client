@@ -1,4 +1,4 @@
-use crate::{deps, preset, util::*};
+use crate::{preset, util::*};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -416,7 +416,7 @@ pub fn prepare(mc: &Path, onyx: &Path, profile: &str, status: Status) -> Res<Gam
     }
     .map_err(|e| format!("Loader {profile} non disponibile: {e}"))?;
     if !fabric["mainClass"].as_str().is_some_and(|c| c.contains("Knot")) {
-        return Err(format!("Profilo {profile} senza mainClass del loader"));
+        warn("loader", &format!("profilo {profile}: mainClass insolita {}", fabric["mainClass"]));
     }
     status("Controllo librerie…");
     let mut seen = HashSet::new();
@@ -427,17 +427,15 @@ pub fn prepare(mc: &Path, onyx: &Path, profile: &str, status: Status) -> Res<Gam
         }
     }
     if !classpath.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("fabric-loader"))) {
-        return Err(format!("Fabric Loader assente dal classpath del profilo {profile}"));
+        warn("loader", &format!("Fabric Loader non riconosciuto nel classpath del profilo {profile}"));
     }
     classpath.push(jar);
 
     let assets = assets(&meta, mc, onyx, status)?;
     if modern {
         preset_mods(onyx, status);
-        deps::check(&onyx.join("mods"), &onyx.join("autodisabled.txt"));
     } else {
         default_mods(onyx, status);
-        deps::check(&onyx.join("mods-legacy"), &onyx.join("autodisabled-legacy.txt"));
     }
 
     let strings = |v: &Value| -> Vec<String> {

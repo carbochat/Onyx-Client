@@ -60,3 +60,4 @@ section{display:flex;flex-direction:column;gap:8px;flex-shrink:0}
 .sub{display:flex;gap:6px}
 .sub .on{background:var(--line)}
 #results li span small,#storage li span small{display:block;color:var(--muted)}
+#log{flex:1;min-height:0;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 Consolas,monospace;user-select:text}

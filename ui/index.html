@@ -18,6 +18,7 @@
   <button role="tab" data-tab="packs" aria-selected="false">Texture</button>
   <button role="tab" data-tab="browse" aria-selected="false">Mod Browser</button>
   <button role="tab" data-tab="settings" aria-selected="false" data-i18n="settings">Impostazioni</button>
+  <button role="tab" data-tab="console" aria-selected="false">Console</button>
 </nav>
 <main id="play-view">
   <div class="seg">
@@ -92,6 +93,13 @@
   </section>
   <p data-i18n="inherit">Campo vuoto o 0: usa il valore globale o quello predefinito.</p>
   <button id="save" class="small" data-i18n="save">Salva</button>
+</main>
+<main id="console-view" hidden>
+  <div class="bar">
+    <select id="level" class="field"><option value="" data-i18n="all">Tutto</option><option value="problems" data-i18n="problems">Errori e avvisi</option><option value="errors" data-i18n="errors">Solo errori</option></select>
+    <div class="sub"><button id="copy" class="small" data-i18n="copy">Copia</button><button id="wipe" class="small" data-i18n="wipe">Svuota</button></div>
+  </div>
+  <pre id="log"></pre>
 </main>
 <div id="alert" role="alert" hidden>
   <span id="alert-text"></span>

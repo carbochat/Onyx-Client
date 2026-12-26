@@ -44,6 +44,10 @@ pub fn log(module: &str, message: &str) {
     }
 }
 
+pub fn error(module: &str, message: &str) {
+    log(module, &format!("ERRORE: {message}"));
+}
+
 pub fn warn(module: &str, message: &str) {
     WARNINGS.fetch_add(1, Ordering::Relaxed);
     log(module, &format!("AVVISO: {message}"));
@@ -107,14 +111,14 @@ pub fn get(url: &str, accept: &str) -> Res<ureq::Response> {
             Ok(r) => return Ok(r),
             Err(ureq::Error::Status(code, _)) => {
                 last = format!("HTTP {code}");
-                log("rete", &format!("{url} -> {last}"));
+                log("rete", &format!("AVVISO: {url} -> {last}"));
                 if code < 500 && code != 408 && code != 429 {
                     break;
                 }
             }
             Err(e) => {
                 last = e.to_string();
-                log("rete", &format!("{url} -> {last}"));
+                log("rete", &format!("AVVISO: {url} -> {last}"));
             }
         }
         if attempt < 2 {
@@ -200,7 +204,7 @@ pub fn download(url: &str, dest: &Path, hash: Option<&str>) -> Res<()> {
         match result {
             Ok(()) => return Ok(()),
             Err(e) => {
-                log("download", &format!("{url} -> {e} (tentativo {})", attempt + 1));
+                log("download", &format!("AVVISO: {url} -> {e} (tentativo {})", attempt + 1));
                 let _ = fs::remove_file(&part);
                 last = e;
                 thread::sleep(Duration::from_secs(1 << attempt));

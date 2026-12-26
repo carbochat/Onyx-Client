@@ -160,6 +160,7 @@ document.querySelectorAll("[data-tab]").forEach((b) =>
     $("files-view").hidden = tab !== "mods" && tab !== "packs";
     $("browse-view").hidden = tab !== "browse";
     $("settings-view").hidden = tab !== "settings";
+    $("console-view").hidden = tab !== "console";
     document.dispatchEvent(new CustomEvent("tab", { detail: tab }));
     $("hint").textContent = `Trascina qui i file ${tab === "mods" ? ".jar" : ".zip"}`;
     $("list").replaceChildren();

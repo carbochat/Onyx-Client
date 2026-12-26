@@ -2,6 +2,7 @@
 
 mod auth;
 mod browser;
+mod console;
 mod settings;
 mod deps;
 mod files;
@@ -90,6 +91,20 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
                 .collect();
             log("avvio", &format!("profilo={profile} mainClass={}", game.main_class));
             log("mod", &format!("cartella={} attive={}: {}", mods_dir.display(), jars.len(), jars.join(", ")));
+            // Le mod che farebbero abortire il loader restano su disco ma non in questo avvio.
+            let skip = deps::check(&mods_dir, &onyx.join(format!("autodisabled{}.txt", if profile == "ornithe" { "" } else { "-legacy" })));
+            let mods_dir = if skip.is_empty() {
+                mods_dir
+            } else {
+                let staging = onyx.join("run-mods").join(profile);
+                match deps::stage(&mods_dir, &staging, &skip) {
+                    Ok(()) => staging,
+                    Err(e) => {
+                        warn("mod", &e);
+                        mods_dir
+                    }
+                }
+            };
             let wrapper = settings::split_args(&config.wrapper);
             let mut cmd = match wrapper.split_first() {
                 Some((program, args)) => {
@@ -175,6 +190,7 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
     };
     attempt()
         .map(|message| with_warnings(&message))
+        .inspect_err(|e| error("avvio", e))
         .map_err(|e| format!("Avvio moddato fallito ({profile}), vanilla non avviato: {e}. Log in {}", logs.display()))
 }
 
@@ -192,7 +208,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static
 #[tauri::command]
 async fn launch_minecraft(app: AppHandle, online: bool, nickname: String, ram: u32, java_path: String, java_mode: String) -> Res<String> {
     blocking(move || {
-        launch(&app, online, nickname, ram, java_path, java_mode).inspect_err(|e| log("avvio", e))
+        launch(&app, online, nickname, ram, java_path, java_mode)
     })
     .await
 }
@@ -209,7 +225,7 @@ async fn ms_login(app: AppHandle) -> Res<String> {
         auth::device_login(|code, url| {
             let _ = app.emit("device-code", (code, url));
         })
-        .inspect_err(|e| log("auth", e))
+        .inspect_err(|e| error("auth", e))
     })
     .await
 }
@@ -278,6 +294,9 @@ fn main() {
             settings::detect_java,
             browser::search_mods,
             browser::install_mod,
+            browser::force_install_mod,
+            console::read_log,
+            console::clear_log,
             ms_setup,
             ms_portal,
             ms_logout,

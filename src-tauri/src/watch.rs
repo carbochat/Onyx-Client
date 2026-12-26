@@ -3,7 +3,7 @@ use crate::util::*;
 use std::{
     fs,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -48,11 +48,6 @@ fn reason(text: &str) -> String {
     line.chars().take(300).collect()
 }
 
-fn stop(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 /// `Ok(false)`: processo ancora attivo ma finestra non rilevata.
 pub fn run(
     cmd: &mut Command,
@@ -78,9 +73,10 @@ pub fn run(
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             return Err(format!("Java si è chiuso ({status}): {}", reason(&read(log_path))));
         }
+        // Errore segnalato dal gioco: lo registra e lascia il processo (e il suo dialogo) aperto.
         if FATAL.iter().any(|f| text.contains(f)) {
-            stop(&mut child);
-            return Err(reason(&text));
+            error("gioco", &reason(&text));
+            break;
         }
         if ready.is_none() && READY.iter().any(|r| text.contains(r)) {
             ready = Some(Instant::now());
@@ -129,6 +125,6 @@ mod tests {
         assert!(case("exit0", "exit 0").is_err());
         assert!(case("crash", "echo 'LWJGL Version'; exit 1").is_err());
         assert_eq!(case("hang", "sleep 5"), Ok(false));
-        assert!(case("mods", "echo 'Incompatible mods found'; sleep 5").is_err());
+        assert_eq!(case("mods", "echo 'Incompatible mods found'; sleep 5"), Ok(false));
     }
 }

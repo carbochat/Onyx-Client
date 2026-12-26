@@ -22,6 +22,22 @@ pub struct Project {
     pub check_loader: bool,
 }
 
+#[derive(Serialize)]
+pub struct Fallback {
+    pub version_id: String,
+    pub number: String,
+    pub game_versions: Vec<String>,
+    pub loaders: Vec<String>,
+}
+
+#[derive(Serialize, Default)]
+pub struct InstallResult {
+    pub installed: Vec<String>,
+    pub missing: Vec<String>,
+    pub requires_force: bool,
+    pub fallback_version: Option<Fallback>,
+}
+
 pub struct Target {
     pub game_version: &'static str,
     pub loaders: &'static [&'static str],
@@ -44,14 +60,28 @@ pub async fn search_mods(provider: Provider, instance: String, query: String) ->
     }
 }
 
-/// Restituisce i file installati, dipendenze obbligatorie comprese.
+fn report(target: &Target, result: Res<InstallResult>) -> Res<InstallResult> {
+    result
+        .inspect(|r| log("browser", &format!("cartella={} installati: {}", target.mods.display(), r.installed.join(", "))))
+        .inspect_err(|e| error("browser", e))
+}
+
 #[tauri::command]
-pub async fn install_mod(provider: Provider, instance: String, id: String) -> Res<Vec<String>> {
+pub async fn install_mod(provider: Provider, instance: String, id: String) -> Res<InstallResult> {
     let target = target(&instance)?;
     mkdir(&target.mods)?;
-    match provider {
+    let result = match provider {
         Provider::Modrinth => modrinth::install(&target, id).await,
-    }
-    .inspect(|files| log("browser", &format!("cartella={} installati: {}", target.mods.display(), files.join(", "))))
-    .inspect_err(|e| log("browser", e))
+    };
+    report(&target, result)
+}
+
+#[tauri::command]
+pub async fn force_install_mod(provider: Provider, instance: String, id: String, version_id: String) -> Res<InstallResult> {
+    let target = target(&instance)?;
+    mkdir(&target.mods)?;
+    let result = match provider {
+        Provider::Modrinth => modrinth::force(&target, id, version_id).await,
+    };
+    report(&target, result)
 }
