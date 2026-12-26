@@ -98,13 +98,18 @@ listen("device-code", ({ payload: [code, url] }) => {
 listen("status", ({ payload }) => status(payload));
 
 // Con Java 8 la tab Mod mostra le mod Legacy Fabric.
-const filesKind = () => (tab === "mods" && $("javamode").value === "8" ? "legacy" : tab);
+// La tab Mod segue il loader effettivo (anche con javaw manuale).
+const runtime = () => invoke("runtime_info", { mode: $("javamode").value, javaPath: $("java").value });
+const filesKind = async () => {
+  if (tab !== "mods") return tab;
+  return (await runtime()).loader === "ornithe" ? "mods" : "legacy";
+};
 
 async function refresh() {
   if (tab !== "mods" && tab !== "packs") return;
-  const kind = filesKind();
+  const kind = await filesKind();
   const files = await invoke("list_files", { kind });
-  if (kind !== filesKind()) return;
+  if (kind !== (await filesKind())) return;
   $("list").replaceChildren(
     ...files.map(({ name, enabled }) => {
       const li = document.createElement("li");
@@ -172,18 +177,20 @@ const added = async (count) => {
   if (count) status(`File aggiunti: ${count}`);
   await refresh();
 };
-$("add").addEventListener("click", () => attempt(async () => added(await invoke("pick_files", { kind: filesKind() }))));
+$("add").addEventListener("click", () => attempt(async () => added(await invoke("pick_files", { kind: await filesKind() }))));
 listen("tauri://drag-enter", () => document.body.classList.add("drag"));
 listen("tauri://drag-leave", () => document.body.classList.remove("drag"));
 listen("tauri://drag-drop", ({ payload }) => {
   document.body.classList.remove("drag");
-  if (tab === "mods" || tab === "packs") attempt(async () => added(await invoke("add_files", { kind: filesKind(), paths: payload.paths })));
+  if (tab === "mods" || tab === "packs") attempt(async () => added(await invoke("add_files", { kind: await filesKind(), paths: payload.paths })));
 });
 
 async function play(forceOffline = false) {
   if (busy) return;
   setBusy(true);
   $("alert").hidden = true;
+  $("report").hidden = true;
+  $("report-list").replaceChildren();
   status("Preparazione…");
   try {
     status(await invoke("launch_minecraft", {
@@ -214,3 +221,9 @@ $("retry").addEventListener("click", () => play());
 
 attempt(showAccount);
 window.__TAURI__.app.getVersion().then((v) => ($("version").textContent = `v${v}`));
+listen("disabled", ({ payload: [file, reason] }) => {
+  const li = document.createElement("li");
+  li.textContent = `${file} — ${reason}`;
+  $("report-list").append(li);
+  $("report").hidden = false;
+});

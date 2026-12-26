@@ -211,11 +211,6 @@ fn assets(meta: &Value, mc: &Path, onyx: &Path, status: Status) -> Res<PathBuf> 
     Ok(target.clone())
 }
 
-/// Auto e 25 usano Ornithe; solo "8" usa Legacy Fabric.
-pub fn is_modern(mode: &str) -> bool {
-    mode != "8"
-}
-
 fn cached(path: &Path, url: &str, valid: impl Fn(&Value) -> bool) -> Res<Value> {
     if let Ok(v) = read_json(path) {
         if valid(&v) {

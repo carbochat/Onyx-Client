@@ -21,6 +21,10 @@
   <button role="tab" data-tab="console" aria-selected="false">Console</button>
 </nav>
 <main id="play-view">
+<div id="report" role="alert" hidden>
+  <b>Mod disattivate per permettere l’avvio (riattivabili dalla tab Mod):</b>
+  <ul id="report-list"></ul>
+</div>
   <div class="seg">
     <label><input type="radio" name="mode" value="offline" checked>Offline</label>
     <label><input type="radio" name="mode" value="microsoft">Microsoft</label>
@@ -58,6 +62,7 @@
 <main id="browse-view" hidden>
   <div class="bar"><input id="query" class="field" placeholder="Cerca su Modrinth" spellcheck="false"><button id="search" class="small" data-i18n="search">Cerca</button></div>
   <span id="target"></span>
+  <span id="installed"></span>
   <ul id="results"></ul>
 </main>
 <main id="settings-view" hidden>

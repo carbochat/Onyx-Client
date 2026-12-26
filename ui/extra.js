@@ -23,7 +23,11 @@ const translate = () => {
     el.textContent = DICT[settings.lang]?.[el.dataset.i18n] ?? el.dataset.it;
   }
 };
-const instance = () => ($("javamode").value === "8" ? "legacy" : "ornithe");
+const instance = async () => ((await runtime()).loader === "ornithe" ? "ornithe" : "legacy");
+const showInstalled = async (target) => {
+  const files = await invoke("list_files", { kind: target === "legacy" ? "legacy" : "mods" });
+  $("installed").textContent = `Installate (${files.length}): ${files.map((f) => f.name).join(", ") || "—"}`;
+};
 const row = (title, detail) => {
   const li = document.createElement("li");
   const span = document.createElement("span");
@@ -39,11 +43,15 @@ const row = (title, detail) => {
 let searchId = 0;
 async function search() {
   const id = ++searchId;
-  const target = instance();
-  $("target").textContent = `1.8.9 · ${target === "legacy" ? "Legacy Fabric" : "Ornithe"}`;
+  const { loader, java } = await runtime();
+  const target = loader === "ornithe" ? "ornithe" : "legacy";
+  $("target").textContent = `1.8.9 · ${loader} · Java ${java}`;
+  await showInstalled(target);
   $("results").replaceChildren(row("…", ""));
   const found = await invoke("search_mods", { provider: "modrinth", instance: target, query: $("query").value });
   if (id !== searchId) return;
+  // Prima le mod che dichiarano il loader attivo.
+  found.sort((a, b) => a.check_loader - b.check_loader);
   $("results").replaceChildren(
     ...found.map((mod) => {
       const li = row(`${mod.title} · ${mod.author}${mod.check_loader ? " · ⚠ Verifica loader" : ""}`, `${mod.description} (${mod.downloads.toLocaleString()} download)`);
@@ -62,6 +70,7 @@ async function search() {
             const missing = result.missing.length ? ` · mancanti: ${result.missing.join(", ")}` : "";
             status(`${mod.title}: ${result.installed.join(", ") || "✓"}${missing}`);
             control.textContent = "✓";
+            await showInstalled(target);
             await refresh();
           } catch (e) {
             control.disabled = false;
@@ -83,6 +92,9 @@ async function search() {
       return li;
     }),
   );
+}
+for (const id of ["javamode", "java"]) {
+  $(id).addEventListener("change", () => attempt(async () => showInstalled(await instance())));
 }
 $("search").addEventListener("click", () => attempt(search));
 $("query").addEventListener("keydown", (e) => e.key === "Enter" && attempt(search));
@@ -126,7 +138,7 @@ $("save").addEventListener("click", () =>
 );
 $("detect").addEventListener("click", () =>
   attempt(async () => {
-    $("javaw").value = await invoke("detect_java", { instance: scope || instance() });
+    $("javaw").value = await invoke("detect_java", { instance: scope || (await instance()) });
   }),
 );
 $("clear").addEventListener("click", () =>

@@ -1,4 +1,4 @@
-//! Segnala le dipendenze mancanti. Non disattiva mai mod: fa fede lo stato su disco.
+//! Isolamento delle mod incompatibili: rinomina in `.jar.disabled`, non elimina mai nulla.
 use crate::util::*;
 use serde_json::Value;
 use std::{
@@ -29,9 +29,73 @@ fn read<R: Read + Seek>(reader: R, ids: &mut HashSet<String>, depth: u8) -> Opti
     Some(needs)
 }
 
-/// Jar con dipendenze mancanti (anche a catena). Non tocca la cartella `mods`.
-pub fn check(mods: &Path, record: &Path) -> Vec<String> {
-    // Le versioni fino alla 0.5 disattivavano le mod da sole: le ripristina una volta.
+struct Jar {
+    file: String,
+    ids: HashSet<String>,
+    needs: Vec<String>,
+    java: u32,
+}
+
+/// Java richiesto: `depends.java` e versione di classe degli entrypoint.
+fn required_java<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, meta: &Value) -> u32 {
+    let declared = meta["depends"]["java"]
+        .as_str()
+        .filter(|s| s.trim_start().starts_with(">="))
+        .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).find(|p| !p.is_empty())?.parse().ok())
+        .unwrap_or(0);
+    let classes = meta["entrypoints"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|e| e.as_str().or_else(|| e["value"].as_str()));
+    classes
+        .filter_map(|c| {
+            let path = format!("{}.class", c.split("::").next()?.replace('.', "/"));
+            let mut header = [0u8; 8];
+            zip.by_name(&path).ok()?.read_exact(&mut header).ok()?;
+            Some(u32::from(u16::from_be_bytes([header[6], header[7]])).saturating_sub(44))
+        })
+        .fold(declared, u32::max)
+}
+
+fn scan(mods: &Path) -> Vec<Jar> {
+    fs::read_dir(mods)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jar"))
+        .filter_map(|e| {
+            let file = e.file_name().into_string().ok()?;
+            let mut ids = HashSet::new();
+            let needs = read(fs::File::open(e.path()).ok()?, &mut ids, 0);
+            let mut zip = zip::ZipArchive::new(fs::File::open(e.path()).ok()?).ok()?;
+            let mut text = String::new();
+            if let Ok(mut f) = zip.by_name("fabric.mod.json") {
+                let _ = f.read_to_string(&mut text);
+            }
+            let meta: Value = serde_json::from_str(&text).unwrap_or_default();
+            let java = required_java(&mut zip, &meta);
+            if needs.is_none() {
+                warn("mod", &format!("{file}: nessun fabric.mod.json valido, il loader la ignora"));
+            }
+            Some(Jar { file, ids, needs: needs.unwrap_or_default(), java })
+        })
+        .collect()
+}
+
+pub fn disable(mods: &Path, file: &str) -> bool {
+    let off = mods.join(format!("{file}.disabled"));
+    let _ = fs::remove_file(&off);
+    unlock(|| fs::rename(mods.join(file), &off))
+        .inspect_err(|e| error("isolamento", &format!("impossibile disattivare {file}: {e}")))
+        .is_ok()
+}
+
+/// Controllo prima dell'avvio. Restituisce (file, motivo) delle mod disattivate.
+pub fn preflight(mods: &Path, java: u32, record: &Path) -> Vec<(String, String)> {
+    // Ripristina ciò che le versioni fino alla 0.5 avevano disattivato senza avvisare.
     for name in fs::read_to_string(record).unwrap_or_default().lines() {
         let off = mods.join(format!("{name}.disabled"));
         if off.exists() && !mods.join(name).exists() {
@@ -39,82 +103,88 @@ pub fn check(mods: &Path, record: &Path) -> Vec<String> {
         }
     }
     let _ = fs::remove_file(record);
-    let mut jars: Vec<(String, HashSet<String>, Vec<String>)> = fs::read_dir(mods)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "jar"))
-        .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            let mut ids = HashSet::new();
-            let needs = read(fs::File::open(e.path()).ok()?, &mut ids, 0);
-            if needs.is_none() {
-                warn("mod", &format!("{name}: nessun fabric.mod.json, il loader non la caricherà"));
-            }
-            Some((name, ids, needs?))
-        })
-        .collect();
-    let mut broken = Vec::new();
+    let mut jars = scan(mods);
+    let mut out = Vec::new();
     loop {
-        let found = jars.iter().enumerate().find_map(|(i, (_, _, needs))| {
-            let missing = needs.iter().find(|n| !BUILTIN.contains(&n.as_str()) && !jars.iter().any(|j| j.1.contains(*n)))?;
-            Some((i, missing.clone()))
+        let problem = jars.iter().enumerate().find_map(|(i, jar)| {
+            if jar.java > java {
+                return Some((i, format!("richiede Java {} (in uso Java {java})", jar.java)));
+            }
+            let missing = jar
+                .needs
+                .iter()
+                .find(|n| !BUILTIN.contains(&n.as_str()) && !jars.iter().any(|j| j.ids.contains(*n)))?;
+            Some((i, format!("dipendenza mancante: {missing}")))
         });
-        let Some((i, missing)) = found else { return broken };
-        let (name, ..) = jars.remove(i);
-        warn("mod", &format!("{name}: dipendenza mancante {missing}, esclusa solo da questo avvio"));
-        broken.push(name);
+        let Some((i, reason)) = problem else { return out };
+        let jar = jars.remove(i);
+        if disable(mods, &jar.file) {
+            out.push((jar.file, reason));
+        }
     }
 }
 
-/// Copia temporanea delle mod attive senza quelle escluse.
-pub fn stage(mods: &Path, staging: &Path, skip: &[String]) -> Res<()> {
-    let _ = fs::remove_dir_all(staging);
-    mkdir(staging)?;
-    for entry in fs::read_dir(mods).map_err(|e| err("Impossibile leggere", mods, e))?.flatten() {
-        let name = entry.file_name();
-        let excluded = name.to_str().is_some_and(|n| skip.iter().any(|s| s == n));
-        if entry.path().extension().is_some_and(|x| x == "jar") && !excluded {
-            let to = staging.join(&name);
-            if let Err(e) = fs::hard_link(entry.path(), &to).or_else(|_| fs::copy(entry.path(), &to).map(|_| ())) {
-                warn("mod", &err("Impossibile preparare", &to, e));
-            }
+fn after<'a>(line: &'a str, marker: &str, end: char) -> Option<&'a str> {
+    line.split_once(marker)?.1.split(end).next().filter(|s| !s.is_empty())
+}
+
+fn has_class(mods: &Path, file: &str, class: &str) -> bool {
+    fs::File::open(mods.join(file))
+        .ok()
+        .and_then(|f| zip::ZipArchive::new(f).ok())
+        .is_some_and(|mut z| z.by_name(&format!("{class}.class")).is_ok())
+}
+
+/// Individua dall'output la mod che ha impedito l'avvio.
+pub fn culprit(mods: &Path, output: &str) -> Option<(String, String)> {
+    let jars = scan(mods);
+    for line in output.lines().map(str::trim) {
+        let failed = ["rror", "xception", "ail"].iter().any(|w| line.contains(w));
+        let id = after(line, "provided by '", '\'')
+            .or_else(|| {
+                let conflict = ["requires", "incompatible", "breaks"].iter().any(|w| line.contains(w));
+                let rest = line.split_once("Mod '").filter(|_| conflict)?.1;
+                after(rest, "' (", ')')
+            })
+            .or_else(|| {
+                let token = line.split_once("from mod ").filter(|_| failed)?.1;
+                token.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).next()
+            });
+        let jar = id.and_then(|id| jars.iter().find(|j| j.ids.contains(id))).or_else(|| {
+            let class = after(line, "UnsupportedClassVersionError: ", ' ')?.replace('.', "/");
+            jars.iter().find(|j| has_class(mods, &j.file, &class))
+        });
+        if let Some(jar) = jar {
+            return Some((jar.file.clone(), line.chars().take(240).collect()));
         }
     }
-    Ok(())
+    None
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn restores_auto_disabled() {
-        let dir = std::env::temp_dir().join("onyx-deps-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a+1.jar.disabled"), "x").unwrap();
-        let record = dir.join("record.txt");
-        std::fs::write(&record, "a+1.jar").unwrap();
-        super::check(&dir, &record);
-        assert!(dir.join("a+1.jar").exists() && !record.exists());
-    }
+    use std::io::Write;
 
     #[test]
-    fn skips_broken_without_renaming() {
-        use std::io::Write;
-        let dir = std::env::temp_dir().join("onyx-deps-skip");
+    fn isolates() {
+        let dir = std::env::temp_dir().join("onyx-isolate");
         let _ = std::fs::remove_dir_all(&dir);
-        let (mods, staging) = (dir.join("mods"), dir.join("run"));
-        std::fs::create_dir_all(&mods).unwrap();
-        for (name, json) in [("a.jar", r#"{"id":"a","depends":{"x":"*"}}"#), ("b.jar", r#"{"id":"b","depends":{"a":"*"}}"#), ("c.jar", r#"{"id":"c"}"#)] {
-            let mut z = zip::ZipWriter::new(std::fs::File::create(mods.join(name)).unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, json) in [
+            ("a.jar", r#"{"id":"a","depends":{"x":"*"}}"#),
+            ("b.jar", r#"{"id":"b","depends":{"a":"*"}}"#),
+            ("c.jar", r#"{"id":"c"}"#),
+            ("d+1.jar", r#"{"id":"d","depends":{"java":">=21"}}"#),
+        ] {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(dir.join(name)).unwrap());
             z.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
             z.write_all(json.as_bytes()).unwrap();
             z.finish().unwrap();
         }
-        let skip = super::check(&mods, &dir.join("record.txt"));
-        assert_eq!(skip.len(), 2);
-        super::stage(&mods, &staging, &skip).unwrap();
-        assert!(staging.join("c.jar").exists() && !staging.join("a.jar").exists());
-        assert!(mods.join("a.jar").exists() && mods.join("b.jar").exists());
+        assert_eq!(super::preflight(&dir, 8, &dir.join("record.txt")).len(), 3);
+        assert!(dir.join("d+1.jar.disabled").exists() && dir.join("c.jar").exists());
+        let log = "[ERROR]: Mixin apply failed x.mixins.json from mod c -> Foo";
+        assert_eq!(super::culprit(&dir, log).unwrap().0, "c.jar");
+        assert!(super::culprit(&dir, "Loading 3 mods from mod c").is_none());
     }
 }

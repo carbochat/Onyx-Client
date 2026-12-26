@@ -59,8 +59,8 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
         auth::Session { name: nick.into(), uuid: "0".repeat(32), token: "0".into() }
     };
 
-    let profile = if install::is_modern(&java_mode) { "ornithe" } else { "legacy" };
-    // Se un tentativo non apre la finestra si scende: mod, loader senza mod, vanilla (Java 8).
+    let runtime = java::runtime_info(java_mode, java_path);
+    let profile = if runtime.loader == "ornithe" { "ornithe" } else { "legacy" };
     let config = settings::effective(profile);
     if !config.pre_launch.trim().is_empty() {
         status("Eseguo il comando pre-avvio…");
@@ -71,40 +71,39 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
             return Err(format!("Comando pre-avvio fallito ({exit})"));
         }
     }
+    let report = |file: &str, reason: &str| {
+        error("isolamento", &format!("mod disattivata: {file} — {reason}"));
+        let _ = app.emit("disabled", (file, reason));
+    };
+    const RETRIES: u32 = 3;
     let attempt = || -> Res<String> {
-            // La cache di remapping non è condivisibile tra Ornithe e Legacy Fabric.
-            let last = onyx.join("profile.txt");
-            if fs::read_to_string(&last).unwrap_or_default() != profile {
-                let _ = fs::remove_dir_all(onyx.join(".fabric"));
-                let _ = fs::write(&last, profile);
+        // La cache di remapping non è condivisibile tra Ornithe e Legacy Fabric.
+        let last = onyx.join("profile.txt");
+        if fs::read_to_string(&last).unwrap_or_default() != profile {
+            let _ = fs::remove_dir_all(onyx.join(".fabric"));
+            let _ = fs::write(&last, profile);
+        }
+        let required = if profile == "ornithe" { 25 } else { 8 };
+        let java = java::ensure(required, &runtime.custom, &mc, &onyx, &status)?;
+        let major = java::major_of(&java.to_string_lossy()).unwrap_or(runtime.java);
+        let game = install::prepare(&mc, &onyx, profile, &status)?;
+        let classpath = env::join_paths(&game.classpath).map_err(|e| format!("Classpath non valido: {e}"))?;
+        let mods_dir = onyx.join(if profile == "ornithe" { "mods" } else { "mods-legacy" });
+        let record = onyx.join(format!("autodisabled{}.txt", if profile == "ornithe" { "" } else { "-legacy" }));
+        let mut removed = 0;
+        for retry in 0..=RETRIES {
+            status("Controllo le mod…");
+            for (file, reason) in deps::preflight(&mods_dir, major, &record) {
+                report(&file, &reason);
+                removed += 1;
             }
-            let major = if profile == "ornithe" { 25 } else { 8 };
-            let custom = if config.javaw.trim().is_empty() { &java_path } else { &config.javaw };
-            let java = java::ensure(major, custom, &mc, &onyx, &status)?;
-            let game = install::prepare(&mc, &onyx, profile, &status)?;
-            let classpath = env::join_paths(&game.classpath).map_err(|e| format!("Classpath non valido: {e}"))?;
-            let mods_dir = onyx.join(if profile == "ornithe" { "mods" } else { "mods-legacy" });
             let jars: Vec<String> = files::list(if profile == "ornithe" { Kind::Mods } else { Kind::Legacy })?
                 .into_iter()
                 .filter(|m| m.enabled)
                 .map(|m| m.name)
                 .collect();
-            log("avvio", &format!("profilo={profile} mainClass={}", game.main_class));
+            log("avvio", &format!("profilo={profile} java={major} mainClass={}", game.main_class));
             log("mod", &format!("cartella={} attive={}: {}", mods_dir.display(), jars.len(), jars.join(", ")));
-            // Le mod che farebbero abortire il loader restano su disco ma non in questo avvio.
-            let skip = deps::check(&mods_dir, &onyx.join(format!("autodisabled{}.txt", if profile == "ornithe" { "" } else { "-legacy" })));
-            let mods_dir = if skip.is_empty() {
-                mods_dir
-            } else {
-                let staging = onyx.join("run-mods").join(profile);
-                match deps::stage(&mods_dir, &staging, &skip) {
-                    Ok(()) => staging,
-                    Err(e) => {
-                        warn("mod", &e);
-                        mods_dir
-                    }
-                }
-            };
             let wrapper = settings::split_args(&config.wrapper);
             let mut cmd = match wrapper.split_first() {
                 Some((program, args)) => {
@@ -128,13 +127,13 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
                 "-XX:+DisableExplicitGC".into(),
             ])
             .args(&game.jvm_args)
-            .args((profile == "ornithe").then_some("--enable-native-access=ALL-UNNAMED"))
+            .args((major >= 17).then_some("--enable-native-access=ALL-UNNAMED"))
             .arg(format!("-Dfabric.modsFolder={}", mods_dir.display()))
             .arg(format!("-Djava.library.path={}", game.natives.display()))
             // Dopo i predefiniti, così gli argomenti utente hanno la precedenza.
             .args(settings::split_args(&config.jvm_args))
             .arg("-cp")
-            .arg(classpath)
+            .arg(&classpath)
             .arg(&game.main_class)
             .args(&game.game_args)
             .args(["--username", &session.name, "--version", "1.8.9", "--assetIndex", "1.8"])
@@ -174,7 +173,23 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
                         warn("post-exit", &e.to_string());
                     }
                 }
-            })?;
+            });
+            let window = match window {
+                Ok(window) => window,
+                Err(e) => {
+                    error("avvio", &e);
+                    let text = fs::read(&output).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                    match deps::culprit(&mods_dir, &text).filter(|_| retry < RETRIES) {
+                        Some((file, reason)) if deps::disable(&mods_dir, &file) => {
+                            report(&file, &reason);
+                            removed += 1;
+                            status(&format!("Riavvio senza {file} ({}/{RETRIES})…", retry + 1));
+                            continue;
+                        }
+                        _ => return Err(e),
+                    }
+                }
+            };
             let mods = match watch::loaded_mods(&output) {
                 Some((n, list)) => {
                     log("mod", &format!("il loader ha caricato {n} mod: {list}"));
@@ -186,12 +201,15 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
                 }
             };
             let state = if window { "Minecraft aperto" } else { "Processo attivo, finestra non ancora rilevata" };
-            Ok(format!("{state} · {mods}"))
+            let note = if removed > 0 { format!(" · {removed} mod disattivate") } else { String::new() };
+            return Ok(format!("{state} · {mods}{note}"));
+        }
+        Err("Troppi tentativi di avvio falliti".into())
     };
     attempt()
         .map(|message| with_warnings(&message))
         .inspect_err(|e| error("avvio", e))
-        .map_err(|e| format!("Avvio moddato fallito ({profile}), vanilla non avviato: {e}. Log in {}", logs.display()))
+        .map_err(|e| format!("Avvio moddato fallito ({profile}): {e}. Dettagli nella Console"))
 }
 
 fn with_warnings(message: &str) -> String {
@@ -296,6 +314,7 @@ fn main() {
             browser::install_mod,
             browser::force_install_mod,
             console::read_log,
+            java::runtime_info,
             console::clear_log,
             ms_setup,
             ms_portal,
