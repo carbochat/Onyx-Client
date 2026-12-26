@@ -46,13 +46,10 @@
   <select id="javamode">
     <option value="auto">Java: Auto (25 · Ornithe)</option>
     <option value="8">Java 8 · Legacy Fabric</option>
-    <option value="17">Java 17 · Ornithe</option>
-    <option value="21">Java 21 · Ornithe</option>
     <option value="25">Java 25 · Ornithe</option>
-    <option value="manual">Manuale (javaw.exe)</option>
   </select>
   <label for="java">Percorso Java (opzionale)</label>
-  <div class="bar"><input id="java" placeholder="Rilevamento automatico" spellcheck="false"><button id="browse-play-java" class="small">Sfoglia</button></div>
+  <input id="java" placeholder="Rilevamento automatico" spellcheck="false">
 </main>
 <main id="files-view" hidden>
   <div class="bar"><span id="hint"></span><button id="add" class="small">Aggiungi</button></div>
@@ -71,18 +68,8 @@
   <section data-page="java">
     <label for="xms_mb">-Xms (MB)</label><input id="xms_mb" data-key="xms_mb" class="field" type="number" min="0" step="256">
     <label for="xmx_mb">-Xmx (MB)</label><input id="xmx_mb" data-key="xmx_mb" class="field" type="number" min="0" step="256">
-    <label for="java_mode">Runtime Java</label>
-    <select id="java_mode" data-key="java_mode" class="field">
-      <option value="">Eredita</option>
-      <option value="auto">Auto (25)</option>
-      <option value="8">Java 8</option>
-      <option value="17">Java 17</option>
-      <option value="21">Java 21</option>
-      <option value="25">Java 25</option>
-      <option value="manual">Manuale (javaw.exe)</option>
-    </select>
     <label for="javaw">javaw.exe</label>
-    <div class="bar"><input id="javaw" data-key="javaw" class="field" spellcheck="false"><button id="browse-settings-java" class="small">Sfoglia</button><button id="detect" class="small" data-i18n="detect">Rileva</button></div>
+    <div class="bar"><input id="javaw" data-key="javaw" class="field" spellcheck="false"><button id="detect" class="small" data-i18n="detect">Rileva</button></div>
     <label for="jvm_args" data-i18n="jvm_args">Argomenti JVM</label>
     <textarea id="jvm_args" data-key="jvm_args" rows="2" spellcheck="false"></textarea>
     <label for="game_args" data-i18n="game_args">Argomenti di gioco</label>
@@ -120,7 +107,6 @@
   <button id="retry" class="small">Riprova</button>
 </div>
 <button id="play">GIOCA 1.8.9</button>
-<p id="runtime-badge" role="status">1.8.9 · VANILLA (nessun modloader)</p>
 <p id="status" role="status">Pronto</p>
 <script src="main.js"></script>
 <script src="extra.js"></script>

@@ -23,30 +23,7 @@ const translate = () => {
     el.textContent = DICT[settings.lang]?.[el.dataset.i18n] ?? el.dataset.it;
   }
 };
-const instance = () => (window.runtimeInfo?.loader ?? ($("javamode").value === "8" ? "legacy-fabric" : "ornithe"));
-let runtimeRequest = 0;
-async function updateRuntime() {
-  const request = ++runtimeRequest;
-  try {
-    const info = await invoke("runtime_info", { javaMode: $("javamode").value, javaPath: $("java").value });
-    if (request !== runtimeRequest) return;
-    window.runtimeInfo = info;
-    const name = info.loader === "legacy-fabric" ? "Legacy Fabric" : info.loader === "ornithe" ? "Ornithe" : "Fabric";
-    const badge = $("runtime-badge");
-    badge.textContent = info.loader_ready
-      ? `1.8.9 · ${name} · Java ${info.java_major}`
-      : `1.8.9 · VANILLA (nessun modloader)${info.java_major ? ` · Java ${info.java_major}` : ""}`;
-    badge.classList.toggle("ready", info.loader_ready);
-    if (info.warning) badge.title = info.warning;
-    else badge.removeAttribute("title");
-  } catch (e) {
-    if (request !== runtimeRequest) return;
-    window.runtimeInfo = null;
-    $("runtime-badge").textContent = "1.8.9 · VANILLA (nessun modloader)";
-    $("runtime-badge").classList.remove("ready");
-    $("runtime-badge").title = String(e);
-  }
-}
+const instance = () => ($("javamode").value === "8" ? "legacy" : "ornithe");
 const row = (title, detail) => {
   const li = document.createElement("li");
   const span = document.createElement("span");
@@ -62,20 +39,10 @@ const row = (title, detail) => {
 let searchId = 0;
 async function search() {
   const id = ++searchId;
-  const info = await invoke("runtime_info", { javaMode: $("javamode").value, javaPath: $("java").value });
-  if (id !== searchId) return;
-  window.runtimeInfo = info;
-  const target = info.loader;
-  const loaderName = target === "legacy-fabric" ? "Legacy Fabric" : target === "ornithe" ? "Ornithe" : "Fabric";
-  const legacyWarning = info.java_major >= 17 ? "Mod Legacy Fabric potenzialmente incompatibili con Java 17+" : "";
-  const warning = [info.warning, legacyWarning].filter(Boolean).join(" · ");
-  $("target").textContent = `1.8.9 · ${loaderName} · Java ${info.java_major}${warning ? ` · ⚠ ${warning}` : ""}`;
-  $("runtime-badge").textContent = info.loader_ready
-    ? `1.8.9 · ${loaderName} · Java ${info.java_major}`
-    : `1.8.9 · VANILLA (nessun modloader) · Java ${info.java_major}`;
-  $("runtime-badge").classList.toggle("ready", info.loader_ready);
+  const target = instance();
+  $("target").textContent = `1.8.9 · ${target === "legacy" ? "Legacy Fabric" : "Ornithe"}`;
   $("results").replaceChildren(row("…", ""));
-  const found = await invoke("search_mods", { provider: "modrinth", instance: target, javaMajor: info.java_major, query: $("query").value });
+  const found = await invoke("search_mods", { provider: "modrinth", instance: target, query: $("query").value });
   if (id !== searchId) return;
   $("results").replaceChildren(
     ...found.map((mod) => {
@@ -87,7 +54,7 @@ async function search() {
         attempt(async () => {
           control.disabled = true;
           try {
-            const result = await invoke(command, { provider: "modrinth", instance: target, javaMajor: info.java_major, id: mod.id, ...extra });
+            const result = await invoke(command, { provider: "modrinth", instance: target, id: mod.id, ...extra });
             if (result.requires_force) {
               offer(result.fallback_version);
               return;
@@ -95,7 +62,7 @@ async function search() {
             const missing = result.missing.length ? ` · mancanti: ${result.missing.join(", ")}` : "";
             status(`${mod.title}: ${result.installed.join(", ") || "✓"}${missing}`);
             control.textContent = "✓";
-            await window.refreshModFiles(target);
+            await refresh();
           } catch (e) {
             control.disabled = false;
             throw e;
@@ -119,44 +86,6 @@ async function search() {
 }
 $("search").addEventListener("click", () => attempt(search));
 $("query").addEventListener("keydown", (e) => e.key === "Enter" && attempt(search));
-$("javamode").addEventListener("change", () =>
-  attempt(async () => {
-    localStorage.setItem("javamode", $("javamode").value);
-    settings ??= await invoke("get_settings");
-    settings.global.java_mode = $("javamode").value;
-    await invoke("save_settings", { settings });
-    await updateRuntime();
-  }),
-);
-$("java").addEventListener("input", () => {
-  clearTimeout(window.javaRuntimeTimer);
-  window.javaRuntimeTimer = setTimeout(() => attempt(updateRuntime), 350);
-});
-$("java").addEventListener("change", () =>
-  attempt(async () => {
-    settings ??= await invoke("get_settings");
-    settings.global.javaw = $("java").value;
-    await invoke("save_settings", { settings });
-  }),
-);
-$("browse-play-java").addEventListener("click", () =>
-  attempt(async () => {
-    $("java").value = await invoke("pick_java");
-    $("javamode").value = "manual";
-    localStorage.setItem("javamode", "manual");
-    settings ??= await invoke("get_settings");
-    settings.global.javaw = $("java").value;
-    settings.global.java_mode = "manual";
-    await invoke("save_settings", { settings });
-    await updateRuntime();
-  }),
-);
-$("browse-settings-java").addEventListener("click", () =>
-  attempt(async () => {
-    $("javaw").value = await invoke("pick_java");
-    $("java_mode").value = "manual";
-  }),
-);
 
 // --- Impostazioni ---
 let scope = "";
@@ -168,10 +97,7 @@ const read = () => {
 };
 const show = () => {
   const c = config();
-  for (const el of fields()) {
-    const value = c[el.dataset.key];
-    el.value = value || (el.id === "java_mode" ? (scope ? "" : "auto") : "");
-  }
+  for (const el of fields()) el.value = c[el.dataset.key] || "";
 };
 async function storage() {
   const { rows, cache } = await invoke("storage_info");
@@ -195,14 +121,6 @@ $("save").addEventListener("click", () =>
   attempt(async () => {
     read();
     await invoke("save_settings", { settings });
-    if (!scope) {
-      const mode = settings.global.java_mode || "auto";
-      $("javamode").value = mode;
-      localStorage.setItem("javamode", mode);
-      $("java").value = settings.global.javaw || "";
-      localStorage.setItem("java", $("java").value);
-    }
-    await updateRuntime();
     status(tr("saved"));
   }),
 );
@@ -267,21 +185,7 @@ document.addEventListener("tab", ({ detail }) => {
 });
 attempt(async () => {
   settings = await invoke("get_settings");
-  if (localStorage.getItem("javamode") === null) {
-    $("javamode").value = settings.global.java_mode || "auto";
-    localStorage.setItem("javamode", $("javamode").value);
-  }
-  if (localStorage.getItem("java") === null) {
-    $("java").value = settings.global.javaw || "";
-    if ($("java").value) localStorage.setItem("java", $("java").value);
-  }
   $("lang").value = settings.lang;
   translate();
   show();
-  await updateRuntime();
-});
-listen("runtime-ready", ({ payload }) => {
-  $("runtime-badge").textContent = payload;
-  $("runtime-badge").classList.add("ready");
-  $("runtime-badge").removeAttribute("title");
 });

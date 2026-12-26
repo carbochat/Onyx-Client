@@ -59,12 +59,9 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
         auth::Session { name: nick.into(), uuid: "0".repeat(32), token: "0".into() }
     };
 
-    let selection = settings::select_runtime(&java_mode, &java_path)?;
-    let profile = selection.profile;
-    let config = selection.config;
-    let major = selection.java_major;
-    let custom = selection.java_path;
-    let manual = selection.manual;
+    let profile = if install::is_modern(&java_mode) { "ornithe" } else { "legacy" };
+    // Se un tentativo non apre la finestra si scende: mod, loader senza mod, vanilla (Java 8).
+    let config = settings::effective(profile);
     if !config.pre_launch.trim().is_empty() {
         status("Eseguo il comando pre-avvio…");
         let exit = settings::shell(&config.pre_launch, &onyx, &config.env)
@@ -81,14 +78,10 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
                 let _ = fs::remove_dir_all(onyx.join(".fabric"));
                 let _ = fs::write(&last, profile);
             }
-            let java = java::ensure(major, &custom, manual, &mc, &onyx, &status)?;
+            let major = if profile == "ornithe" { 25 } else { 8 };
+            let custom = if config.javaw.trim().is_empty() { &java_path } else { &config.javaw };
+            let java = java::ensure(major, custom, &mc, &onyx, &status)?;
             let game = install::prepare(&mc, &onyx, profile, &status)?;
-            let effective_loader = if profile == "ornithe" { "ornithe" } else { "legacy-fabric" };
-            log("runtime", &format!(
-                "javaw={} major={} effective_loader={effective_loader}",
-                java.display(), major
-            ));
-            let _ = app.emit("runtime-ready", format!("1.8.9 · {} · Java {major}", if profile == "ornithe" { "Ornithe" } else { "Legacy Fabric" }));
             let classpath = env::join_paths(&game.classpath).map_err(|e| format!("Classpath non valido: {e}"))?;
             let mods_dir = onyx.join(if profile == "ornithe" { "mods" } else { "mods-legacy" });
             let jars: Vec<String> = files::list(if profile == "ornithe" { Kind::Mods } else { Kind::Legacy })?
@@ -125,28 +118,21 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
             cmd.envs(settings::env_pairs(&config.env));
             let xmx = if config.xmx_mb > 0 { config.xmx_mb.max(512) } else { ram.clamp(2, 8) * 1024 };
             let xms = if config.xms_mb > 0 { config.xms_mb } else { 512 }.min(xmx);
-            let jvm_preset: &[&str] = if major == 8 {
-                &["-XX:+UseG1GC", "-XX:MaxGCPauseMillis=50", "-XX:+ParallelRefProcEnabled"]
-            } else if major >= 25 {
-                &["-XX:+UseG1GC", "-XX:MaxGCPauseMillis=32", "-XX:+ParallelRefProcEnabled", "-XX:+DisableExplicitGC"]
-            } else if major >= 17 {
-                &["-XX:+UseG1GC", "-XX:MaxGCPauseMillis=32", "-XX:+ParallelRefProcEnabled", "-XX:+DisableExplicitGC"]
-            } else {
-                &["-XX:+UseG1GC", "-XX:MaxGCPauseMillis=50"]
-            };
             cmd.args([
                 format!("-Xms{xms}M"),
                 format!("-Xmx{xmx}M"),
+                "-Djava.net.preferIPv4Stack=true".into(),
+                "-XX:+UseG1GC".into(),
+                "-XX:MaxGCPauseMillis=32".into(),
+                "-XX:+ParallelRefProcEnabled".into(),
+                "-XX:+DisableExplicitGC".into(),
             ])
-            .args(jvm_preset)
             .args(&game.jvm_args)
-            .args((major >= 24 && profile == "ornithe").then_some("--enable-native-access=ALL-UNNAMED"))
+            .args((profile == "ornithe").then_some("--enable-native-access=ALL-UNNAMED"))
             .arg(format!("-Dfabric.modsFolder={}", mods_dir.display()))
             .arg(format!("-Djava.library.path={}", game.natives.display()))
             // Dopo i predefiniti, così gli argomenti utente hanno la precedenza.
             .args(settings::split_args(&config.jvm_args))
-            // Questo requisito resta valido anche se gli argomenti utente lo ridefiniscono.
-            .arg("-Djava.net.preferIPv4Stack=true")
             .arg("-cp")
             .arg(classpath)
             .arg(&game.main_class)
@@ -177,7 +163,6 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
                 })
                 .collect();
             log("avvio", &format!("javaw={}", java.display()));
-            log("avvio", &format!("runtime major={major} effective_loader={effective_loader} preset JVM: {}", jvm_preset.join(" ")));
             log("avvio", &format!("programma={:?} args={}", cmd.get_program(), shown.join(" ")));
             status("Avvio Java, attendo la finestra di Minecraft…");
             // logs/latest.log è di log4j: l'output del processo va in un file separato.
@@ -224,21 +209,6 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static
 async fn launch_minecraft(app: AppHandle, online: bool, nickname: String, ram: u32, java_path: String, java_mode: String) -> Res<String> {
     blocking(move || {
         launch(&app, online, nickname, ram, java_path, java_mode)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn pick_java(app: AppHandle) -> Res<String> {
-    blocking(move || {
-        app.dialog()
-            .file()
-            .add_filter("Java executable", &["exe"])
-            .blocking_pick_file()
-            .ok_or_else(|| "Nessun javaw.exe selezionato".to_string())?
-            .into_path()
-            .map(|p| p.to_string_lossy().into_owned())
-            .map_err(|e| e.to_string())
     })
     .await
 }
@@ -322,8 +292,6 @@ fn main() {
             settings::storage_info,
             settings::clear_cache,
             settings::detect_java,
-            settings::runtime_info,
-            pick_java,
             browser::search_mods,
             browser::install_mod,
             browser::force_install_mod,

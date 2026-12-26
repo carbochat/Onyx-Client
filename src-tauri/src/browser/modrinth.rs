@@ -35,21 +35,18 @@ fn text(v: &Value) -> String {
 fn project(target: &Target, h: &Value, id: &str) -> Project {
     // La ricerca mette i loader in `categories`, la scheda progetto in `loaders`.
     let native = has(&h["categories"], target.loaders) || has(&h["loaders"], target.loaders);
-    let legacy_on_new_java = target.java_major >= 17
-        && has(&h["categories"], &["legacy-fabric", "fabric"])
-        && !has(&h["categories"], &["ornithe"]);
     Project {
         id: text(&h[id]),
         title: text(&h["title"]),
         description: text(&h["description"]),
         author: text(&h["author"]),
         downloads: h["downloads"].as_u64().unwrap_or(0),
-        check_loader: !native || legacy_on_new_java,
+        check_loader: !native,
     }
 }
 
 pub async fn search(target: &Target, query: &str) -> Res<Vec<Project>> {
-    let loaders: Vec<String> = target.loaders.iter().map(|l| format!("categories:{l}")).collect();
+    let loaders: Vec<String> = FAMILY.iter().map(|l| format!("categories:{l}")).collect();
     let base = json!([["project_type:mod"], [format!("versions:{}", target.game_version)]]);
     let mut strict = base.clone();
     if let Some(a) = strict.as_array_mut() {
@@ -85,11 +82,7 @@ fn safe(id: &str) -> Res<&str> {
 async fn compatible(target: &Target, project: &str) -> Res<Option<Value>> {
     let path = format!("/project/{}/version", safe(project)?);
     let game = ("game_versions", json!([target.game_version]).to_string());
-    let mut loader_sets = vec![target.loaders];
-    if target.java_major < 17 {
-        loader_sets.push(&FAMILY[..]);
-    }
-    for loaders in loader_sets {
+    for loaders in [target.loaders, &FAMILY[..]] {
         let list = get(&path, &[("loaders", json!(loaders).to_string()), game.clone()]).await?;
         if let Some(v) = list.get(0) {
             return Ok(Some(v.clone()));
@@ -198,13 +191,7 @@ pub async fn install(target: &Target, id: String) -> Res<InstallResult> {
         Some(version) => install_version(target, version).await,
         None => {
             let fallback = fallback(target, &id).await?;
-            warn(
-                "browser",
-                &format!(
-                    "{id}: nessuna versione compatibile con loader {:?}, Java {}; richiesta forzatura",
-                    target.loaders, target.java_major
-                ),
-            );
+            warn("browser", &format!("{id}: nessuna versione Fabric/Ornithe 1.8.9, richiesta forzatura"));
             Ok(InstallResult { requires_force: true, fallback_version: Some(fallback), ..Default::default() })
         }
     }
@@ -212,9 +199,6 @@ pub async fn install(target: &Target, id: String) -> Res<InstallResult> {
 
 pub async fn force(target: &Target, id: String, version_id: String) -> Res<InstallResult> {
     let version = get(&format!("/version/{}", safe(&version_id)?), &[]).await?;
-    if target.java_major >= 17 && has(&version["loaders"], &["legacy-fabric", "fabric"]) {
-        warn("browser", &format!("{id}: build legacy forzata con Java {}", target.java_major));
-    }
     warn(
         "browser",
         &format!(

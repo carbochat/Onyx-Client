@@ -97,16 +97,14 @@ listen("device-code", ({ payload: [code, url] }) => {
 });
 listen("status", ({ payload }) => status(payload));
 
-const modFilesKind = (loader = window.runtimeInfo?.loader) =>
-  loader === "legacy-fabric" || loader === "fabric" ? "legacy" : "mods";
-const filesKind = () => (tab === "mods" ? modFilesKind() : tab);
+// Con Java 8 la tab Mod mostra le mod Legacy Fabric.
+const filesKind = () => (tab === "mods" && $("javamode").value === "8" ? "legacy" : tab);
 
-async function refresh(modLoader) {
-  const refreshingBrowserMods = typeof modLoader === "string";
-  if (!refreshingBrowserMods && tab !== "mods" && tab !== "packs") return;
-  const kind = refreshingBrowserMods ? modFilesKind(modLoader) : filesKind();
+async function refresh() {
+  if (tab !== "mods" && tab !== "packs") return;
+  const kind = filesKind();
   const files = await invoke("list_files", { kind });
-  if ((!refreshingBrowserMods || tab === "mods") && kind !== filesKind()) return;
+  if (kind !== filesKind()) return;
   $("list").replaceChildren(
     ...files.map(({ name, enabled }) => {
       const li = document.createElement("li");
@@ -153,7 +151,6 @@ async function refresh(modLoader) {
     }),
   );
 }
-window.refreshModFiles = (loader) => refresh(loader);
 
 document.querySelectorAll("[data-tab]").forEach((b) =>
   b.addEventListener("click", () => {
