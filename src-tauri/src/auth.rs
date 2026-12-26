@@ -105,14 +105,46 @@ fn unseal(hex: &str) -> Res<String> {
     String::from_utf8(plain).map_err(|_| "auth.json corrotto".into())
 }
 
+/// Client ID: variabile di build, altrimenti quello salvato dalla GUI.
 fn client_id() -> Res<String> {
-    let file = onyx_dir()?.join("client_id.txt");
-    fs::read_to_string(&file)
-        .ok()
-        .or_else(|| option_env!("ONYX_MS_CLIENT_ID").map(String::from))
+    let saved = || fs::read_to_string(onyx_dir().ok()?.join("client_id.txt")).ok();
+    option_env!("ONYX_MS_CLIENT_ID")
+        .map(String::from)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(saved)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("Client ID Azure mancante: scrivilo in {}", file.display()))
+        // La UI riconosce SETUP e mostra la configurazione guidata.
+        .ok_or_else(|| "SETUP".into())
+}
+
+pub fn save_client_id(id: &str) -> Res<()> {
+    let id = id.trim();
+    let valid = id.len() == 36
+        && id.chars().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() });
+    if !valid {
+        return Err("Client ID non valido: copia l'\"ID applicazione (client)\" dal portale Azure".into());
+    }
+    let dir = onyx_dir()?;
+    mkdir(&dir)?;
+    let path = dir.join("client_id.txt");
+    fs::write(&path, id).map_err(|e| err("Impossibile scrivere", &path, e))
+}
+
+fn copy_to_clipboard(text: &str) {
+    #[cfg(windows)]
+    {
+        use std::{io::Write, os::windows::process::CommandExt, process::Stdio};
+        let child = Command::new("clip").stdin(Stdio::piped()).creation_flags(0x0800_0000).spawn();
+        if let Ok(mut child) = child {
+            if let Some(mut input) = child.stdin.take() {
+                let _ = input.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = text;
 }
 
 /// Corpo JSON anche per le risposte di errore.
@@ -189,7 +221,7 @@ fn minecraft(ms: &Value) -> Res<Session> {
     Ok(session)
 }
 
-fn open_browser(url: &str) {
+pub fn open_browser(url: &str) {
     if !url.starts_with("https://") {
         return;
     }
@@ -213,7 +245,9 @@ pub fn device_login(show: impl Fn(&str, &str)) -> Res<String> {
     let device = field(&d, "/device_code")?;
     let url = field(&d, "/verification_uri")?;
     show(&field(&d, "/user_code")?, &url);
-    open_browser(&url);
+    copy_to_clipboard(&field(&d, "/user_code")?);
+    // `otc` precompila il codice nella pagina Microsoft.
+    open_browser(&format!("{url}?otc={}", field(&d, "/user_code")?));
 
     let mut wait = d["interval"].as_u64().unwrap_or(5);
     let end = Instant::now() + Duration::from_secs(d["expires_in"].as_u64().unwrap_or(900));

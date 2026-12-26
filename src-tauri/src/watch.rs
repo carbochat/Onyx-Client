@@ -21,6 +21,25 @@ fn read(path: &Path) -> String {
     fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
 }
 
+/// Numero di mod dichiarato dal loader ("Loading N mods:"), con il relativo elenco.
+pub fn loaded_mods(log_path: &Path) -> Option<(u32, String)> {
+    let text = read(log_path);
+    for (at, _) in text.match_indices("Loading ") {
+        let rest = &text[at + 8..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if rest[digits.len()..].starts_with(" mod") {
+            let list: Vec<&str> = rest
+                .lines()
+                .skip(1)
+                .map(str::trim)
+                .take_while(|l| l.starts_with('-') || l.starts_with('|') || l.starts_with('\\'))
+                .collect();
+            return Some((digits.parse().ok()?, list.join(" ")));
+        }
+    }
+    None
+}
+
 /// Ultime righe utili dell'output, per mostrare la causa nella GUI.
 fn reason(text: &str) -> String {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
@@ -83,6 +102,15 @@ mod tests {
         let path = std::env::temp_dir().join(format!("onyx-watch-{name}.log"));
         let ms = Duration::from_millis;
         run(Command::new("sh").args(["-c", script]), &path, ms(1500), ms(600))
+    }
+
+    #[test]
+    fn mod_list() {
+        let path = std::env::temp_dir().join("onyx-watch-list.log");
+        fs::write(&path, "[INFO]: Loading 2 mods:\n\t- evergreenhud 3.10.6\n\t- oneconfig 1.13.0\nx").unwrap();
+        let (n, list) = loaded_mods(&path).unwrap();
+        assert_eq!(n, 2);
+        assert!(list.contains("evergreenhud"));
     }
 
     #[test]

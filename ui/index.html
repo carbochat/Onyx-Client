@@ -31,6 +31,12 @@
     <button id="login" class="small">Accedi</button>
   </div>
   <p id="code" hidden></p>
+  <div id="setup" hidden>
+    <p>Accesso Microsoft da attivare una sola volta: registra un'app in Azure (account personali, “Consenti flussi client pubblici”), falla approvare da Mojang su aka.ms/mce-reviewappid e incolla qui il suo ID.</p>
+    <button id="portal" class="small">Apri portale Azure</button>
+    <input id="clientid" placeholder="ID applicazione (client)" spellcheck="false">
+    <button id="savecid" class="small">Salva e accedi</button>
+  </div>
   <label for="ram">RAM <output id="ramv">4 GB</output></label>
   <input id="ram" type="range" min="2" max="8" value="4">
   <label for="javamode">Java</label>

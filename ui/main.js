@@ -44,28 +44,54 @@ const showAccount = async () => {
   $("who").textContent = name ?? "Nessun account";
   $("login").textContent = name ? "Esci" : "Accedi";
 };
+async function login() {
+  if (busy) return;
+  setBusy(true);
+  $("setup").hidden = true;
+  status("Apro la pagina di accesso Microsoft…");
+  try {
+    status(`Accesso effettuato: ${await invoke("ms_login")}`);
+  } catch (e) {
+    if (String(e) === "SETUP") {
+      $("setup").hidden = false;
+      status("Accesso Microsoft non ancora attivato in questa build");
+    } else {
+      status(String(e), true);
+    }
+  } finally {
+    $("code").hidden = true;
+    setBusy(false);
+    await showAccount();
+  }
+}
 $("login").addEventListener("click", () =>
   attempt(async () => {
-    setBusy(true);
-    try {
-      if (await invoke("account")) {
-        await invoke("ms_logout");
-        status("Disconnesso");
-      } else {
-        status("Richiedo il codice…");
-        status(`Accesso effettuato: ${await invoke("ms_login")}`);
-      }
-    } finally {
-      $("code").hidden = true;
-      setBusy(false);
+    if (await invoke("account")) {
+      await invoke("ms_logout");
+      status("Disconnesso");
       await showAccount();
+    } else {
+      await login();
     }
+  }),
+);
+// Scegliendo Microsoft senza account parte subito l'accesso.
+document.querySelector("[value=microsoft]").addEventListener("change", () =>
+  attempt(async () => {
+    if (!(await invoke("account"))) await login();
+  }),
+);
+$("portal").addEventListener("click", () => attempt(() => invoke("ms_portal")));
+$("savecid").addEventListener("click", () =>
+  attempt(async () => {
+    await invoke("ms_setup", { clientId: $("clientid").value });
+    await login();
   }),
 );
 listen("device-code", ({ payload: [code, url] }) => {
   const strong = document.createElement("b");
   strong.textContent = code;
-  $("code").replaceChildren(`Apri ${url} e inserisci il codice`, strong);
+  $("code").replaceChildren(`Browser aperto su ${url}. Il codice è già copiato: se richiesto, incollalo`, strong);
   $("code").hidden = false;
   status("In attesa della conferma nel browser…");
 });
@@ -161,7 +187,8 @@ async function play(forceOffline = false) {
   } catch (e) {
     const text = String(e);
     if (text.startsWith("AUTH:")) {
-      $("alert-text").textContent = `Accesso Microsoft non riuscito: ${text.slice(5)}`;
+      $("setup").hidden = text !== "AUTH:SETUP";
+      $("alert-text").textContent = `Accesso Microsoft non riuscito: ${text === "AUTH:SETUP" ? "da attivare" : text.slice(5)}`;
       $("alert").hidden = false;
       status("Scegli come continuare");
     } else {

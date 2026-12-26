@@ -356,6 +356,22 @@ fn preset_mods(onyx: &Path, status: Status) {
             done.insert(m.id.into());
         }
     }
+    if !done.contains("modmenu-ornithe") {
+        status("Preset mod: Mod Menu");
+        match modrinth("modmenu-ornithe", r#"["ornithe"]"#, &mods, &mut seen) {
+            Ok(()) => {
+                let installed = fs::read_dir(&mods).is_ok_and(|d| {
+                    d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("modmenu"))
+                });
+                if installed {
+                    done.insert("modmenu-ornithe".into());
+                } else {
+                    warn("preset", "Mod Menu non trovata su Modrinth");
+                }
+            }
+            Err(e) => warn("preset", &format!("Mod Menu: {e}")),
+        }
+    }
     let _ = fs::write(marker, done.into_iter().collect::<Vec<_>>().join("\n"));
 }
 

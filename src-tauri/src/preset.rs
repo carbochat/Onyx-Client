@@ -11,6 +11,8 @@ pub struct Mod {
 pub const EXCLUDED: [&str; 2] = ["I8Eiesvj", "hbSfT032"];
 
 pub const PRESET: &[Mod] = &[
+    Mod { id: "wx17t6U9", version: "lerMc8P6", file: "pylon-0.3.3.jar", url: "https://cdn.modrinth.com/data/wx17t6U9/versions/lerMc8P6/pylon-0.3.3.jar", hash: "5879d334b1078b522592b0086a1904eddaf7f5f0f476d09dcec0fc58c6c4a43cfbc0c1b97cdda8eeb16cc1c36adc7e4df756b553e2a63aadeb013e13e052824f" },
+    Mod { id: "1yIQcc2b", version: "mFutk3mg", file: "evergreenhud-3.10.6+1.8.9.jar", url: "https://cdn.modrinth.com/data/1yIQcc2b/versions/mFutk3mg/evergreenhud-3.10.6%2B1.8.9.jar", hash: "e63789a954f40c5c6adc8b0ce7d5207bb391d5f959843d587835fd88c5271f95807489f7bb828138cae4025d0cf4890e078a154564b651a04a603856f0fefad1" },
     Mod { id: "QRMV06RW", version: "Cwu0SPxm", file: "argentum-1.3.2.jar", url: "https://cdn.modrinth.com/data/QRMV06RW/versions/Cwu0SPxm/argentum-1.3.2.jar", hash: "cc787ac635c1c68d9c652b33a2948102eae852f768e5f2bbdfffd5fd6f5ec797cf90cd2dd37d882c15f5c0f5683286bfc0eac7dc5ef729f3bc97cf0b5165efd9" },
     Mod { id: "Tc8Lbsu7", version: "KJeG66Gp", file: "argentum-extras-1.3.2.jar", url: "https://cdn.modrinth.com/data/Tc8Lbsu7/versions/KJeG66Gp/argentum-extras-1.3.2.jar", hash: "6450f6cf89be1c77d61ea178888a167cc5cf8173943f22681f56143c754a681bf38848255bb045a7a63f7c7cfb93e0400473b08d343437ba1e2a380ca52ef285" },
     Mod { id: "z4ctq7MO", version: "z9XqHPX4", file: "cera-1.3.2.jar", url: "https://cdn.modrinth.com/data/z4ctq7MO/versions/z9XqHPX4/cera-1.3.2.jar", hash: "162fbe0135ca60eece7a35c32cc543cc55036d088a890899bd3474d7349f3f8cc4f4092e9d25cf4d6e3bad17ef0bcf84c96b4af49da43f38c1b9d66f79e48e1f" },

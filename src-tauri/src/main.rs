@@ -59,6 +59,7 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
     let first = if install::is_modern(&java_mode, &onyx) { "ornithe" } else { "legacy" };
     // Se un tentativo non apre la finestra si scende: mod, loader senza mod, vanilla (Java 8).
     let mut failures = Vec::new();
+    let mod_count = std::cell::Cell::new(None);
     for (profile, with_mods) in [(first, true), (first, false), ("vanilla", false)] {
         let attempt = || -> Res<()> {
             // La cache di remapping non è condivisibile tra Ornithe e Legacy Fabric.
@@ -111,17 +112,27 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
             status("Avvio Java, attendo la finestra di Minecraft…");
             // logs/latest.log è di log4j: l'output del processo va in un file separato.
             let output = logs.join(format!("game-{profile}{}.log", if with_mods { "-mod" } else { "" }));
-            watch::run(&mut cmd, &output, Duration::from_secs(180), Duration::from_secs(8))
+            watch::run(&mut cmd, &output, Duration::from_secs(180), Duration::from_secs(8))?;
+            match watch::loaded_mods(&output).filter(|_| with_mods) {
+                Some((n, list)) => {
+                    log("mod", &format!("profilo {profile}: {n} mod caricate: {list}"));
+                    mod_count.set(Some(n));
+                }
+                None => log("mod", &format!("profilo {profile}: nessun elenco mod nell'output")),
+            }
+            Ok(())
         };
         match attempt() {
             Ok(()) => {
-                let note = match (profile, with_mods) {
-                    ("vanilla", _) => " in vanilla, senza mod",
-                    (_, false) => " senza mod",
-                    _ => "",
+                let mode = match (profile, with_mods, mod_count.get()) {
+                    ("vanilla", ..) => "FALLBACK VANILLA, senza mod".to_string(),
+                    (_, false, _) => format!("SENZA MOD (loader {profile})"),
+                    (_, true, Some(n)) => format!("CON MOD: {n} caricate ({profile})"),
+                    (_, true, None) => format!("profilo {profile} con mod, conteggio non disponibile"),
                 };
+                log("avvio", &mode);
                 let why = failures.first().map(|f| format!(". Motivo: {f}")).unwrap_or_default();
-                return Ok(format!("{}{why}", with_warnings(&format!("Minecraft aperto{note}"))));
+                return Ok(format!("{}{why}", with_warnings(&format!("Minecraft aperto · {mode}"))));
             }
             Err(e) => {
                 warn("avvio", &format!("tentativo {profile} (mod={with_mods}) fallito: {e}"));
@@ -166,6 +177,16 @@ async fn ms_login(app: AppHandle) -> Res<String> {
         .inspect_err(|e| log("auth", e))
     })
     .await
+}
+
+#[tauri::command]
+fn ms_setup(client_id: String) -> Res<()> {
+    auth::save_client_id(&client_id)
+}
+
+#[tauri::command]
+fn ms_portal() {
+    auth::open_browser("https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade");
 }
 
 #[tauri::command]
@@ -215,6 +236,8 @@ fn main() {
             launch_minecraft,
             account,
             ms_login,
+            ms_setup,
+            ms_portal,
             ms_logout,
             list_files,
             add_files,
