@@ -18,6 +18,8 @@ pub struct Project {
     pub description: String,
     pub author: String,
     pub downloads: u64,
+    /// La mod non dichiara il loader dell'istanza.
+    pub check_loader: bool,
 }
 
 pub struct Target {
@@ -50,5 +52,6 @@ pub async fn install_mod(provider: Provider, instance: String, id: String) -> Re
     match provider {
         Provider::Modrinth => modrinth::install(&target, id).await,
     }
+    .inspect(|files| log("browser", &format!("cartella={} installati: {}", target.mods.display(), files.join(", "))))
     .inspect_err(|e| log("browser", e))
 }

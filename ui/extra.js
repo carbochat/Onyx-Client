@@ -45,7 +45,7 @@ async function search() {
   if (id !== searchId) return;
   $("results").replaceChildren(
     ...found.map((mod) => {
-      const li = row(`${mod.title} · ${mod.author}`, `${mod.description} (${mod.downloads.toLocaleString()} download)`);
+      const li = row(`${mod.title} · ${mod.author}${mod.check_loader ? " · ⚠ Verifica loader" : ""}`, `${mod.description} (${mod.downloads.toLocaleString()} download)`);
       const button = document.createElement("button");
       button.textContent = tr("install");
       button.onclick = () =>
@@ -55,6 +55,7 @@ async function search() {
             const files = await invoke("install_mod", { provider: "modrinth", instance: target, id: mod.id });
             status(files.length ? `+ ${files.join(", ")}` : `${mod.title}: ✓`);
             button.textContent = "✓";
+            await refresh();
           } catch (e) {
             button.disabled = false;
             throw e;

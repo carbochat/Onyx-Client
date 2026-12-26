@@ -33,8 +33,8 @@ impl Kind {
 
 #[derive(Serialize)]
 pub struct Entry {
-    name: String,
-    enabled: bool,
+    pub name: String,
+    pub enabled: bool,
 }
 
 fn options() -> Res<PathBuf> {

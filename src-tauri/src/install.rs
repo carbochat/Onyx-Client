@@ -211,17 +211,9 @@ fn assets(meta: &Value, mc: &Path, onyx: &Path, status: Status) -> Res<PathBuf> 
     Ok(target.clone())
 }
 
-/// Auto: profilo moderno se il preset è da installare o se ci sono mod attive in `mods`.
-pub fn is_modern(mode: &str, onyx: &Path) -> bool {
-    match mode {
-        "8" => false,
-        "25" => true,
-        _ => {
-            !onyx.join("preset.done").exists()
-                || fs::read_dir(onyx.join("mods"))
-                    .is_ok_and(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "jar")))
-        }
-    }
+/// Auto e 25 usano Ornithe; solo "8" usa Legacy Fabric.
+pub fn is_modern(mode: &str) -> bool {
+    mode != "8"
 }
 
 fn cached(path: &Path, url: &str, valid: impl Fn(&Value) -> bool) -> Res<Value> {
@@ -416,16 +408,16 @@ pub fn prepare(mc: &Path, onyx: &Path, profile: &str, status: Status) -> Res<Gam
 
     status(&format!("Configuro il profilo {profile}…"));
     let modern = profile == "ornithe";
-    let empty = serde_json::json!({ "libraries": [] });
-    let loaded = match profile {
-        "ornithe" => ornithe_profile(onyx),
-        "legacy" => fabric_profile(onyx).map(|p| (p, empty.clone())),
-        _ => Ok((serde_json::json!({ "mainClass": meta["mainClass"], "libraries": [] }), empty.clone())),
-    };
-    let (fabric, upgrades) = loaded.unwrap_or_else(|e| {
-        warn("loader", &format!("non disponibile, avvio senza mod: {e}"));
-        (serde_json::json!({ "mainClass": meta["mainClass"], "libraries": [] }), empty)
-    });
+    // Nessun ripiego su vanilla: senza loader l'avvio si ferma con un errore.
+    let (fabric, upgrades) = if modern {
+        ornithe_profile(onyx)
+    } else {
+        fabric_profile(onyx).map(|p| (p, serde_json::json!({ "libraries": [] })))
+    }
+    .map_err(|e| format!("Loader {profile} non disponibile: {e}"))?;
+    if !fabric["mainClass"].as_str().is_some_and(|c| c.contains("Knot")) {
+        return Err(format!("Profilo {profile} senza mainClass del loader"));
+    }
     status("Controllo librerie…");
     let mut seen = HashSet::new();
     let mut classpath = Vec::new();
@@ -434,13 +426,16 @@ pub fn prepare(mc: &Path, onyx: &Path, profile: &str, status: Status) -> Res<Gam
             library(lib, &roots, &mut seen, &mut classpath, &natives)?;
         }
     }
+    if !classpath.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("fabric-loader"))) {
+        return Err(format!("Fabric Loader assente dal classpath del profilo {profile}"));
+    }
     classpath.push(jar);
 
     let assets = assets(&meta, mc, onyx, status)?;
     if modern {
         preset_mods(onyx, status);
         deps::check(&onyx.join("mods"), &onyx.join("autodisabled.txt"));
-    } else if profile == "legacy" {
+    } else {
         default_mods(onyx, status);
         deps::check(&onyx.join("mods-legacy"), &onyx.join("autodisabled-legacy.txt"));
     }

@@ -8,8 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Riga che Minecraft 1.8.9 scrive subito dopo aver creato la finestra.
-const READY: &str = "LWJGL Version";
+/// Righe che compaiono solo a finestra creata; le mod possono sopprimerne alcune.
+const READY: [&str; 4] = ["LWJGL Version", "Sound engine started", "OpenAL initialized", "textures-atlas"];
 const FATAL: [&str; 4] = [
     "---- Minecraft Crash Report ----",
     "Incompatible mods found",
@@ -53,13 +53,14 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// `Ok(false)`: processo ancora attivo ma finestra non rilevata.
 pub fn run(
     cmd: &mut Command,
     log_path: &Path,
     timeout: Duration,
     settle: Duration,
     on_exit: impl FnOnce() + Send + 'static,
-) -> Res<()> {
+) -> Res<bool> {
     let out = fs::File::create(log_path).map_err(|e| err("Impossibile creare", log_path, e))?;
     let errors = out.try_clone().map_err(|e| err("Impossibile aprire", log_path, e))?;
     let mut child = cmd
@@ -81,16 +82,16 @@ pub fn run(
             stop(&mut child);
             return Err(reason(&text));
         }
-        if ready.is_none() && text.contains(READY) {
+        if ready.is_none() && READY.iter().any(|r| text.contains(r)) {
             ready = Some(Instant::now());
         }
         // Dopo la finestra il processo deve restare vivo ancora un po'.
         if ready.is_some_and(|t| t.elapsed() >= settle) {
             break;
         }
+        // Un gioco in esecuzione non viene mai chiuso solo perché manca il segnale.
         if ready.is_none() && start.elapsed() >= timeout {
-            stop(&mut child);
-            return Err(format!("Nessuna finestra dopo {} s: {}", timeout.as_secs(), reason(&text)));
+            break;
         }
     }
     thread::spawn(move || {
@@ -100,14 +101,14 @@ pub fn run(
         }
         on_exit();
     });
-    Ok(())
+    Ok(ready.is_some())
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    fn case(name: &str, script: &str) -> Res<()> {
+    fn case(name: &str, script: &str) -> Res<bool> {
         let path = std::env::temp_dir().join(format!("onyx-watch-{name}.log"));
         let ms = Duration::from_millis;
         run(Command::new("sh").args(["-c", script]), &path, ms(1500), ms(600), || {})
@@ -124,10 +125,10 @@ mod tests {
 
     #[test]
     fn outcomes() {
-        assert!(case("ok", "echo 'LWJGL Version: 2.9.4'; sleep 3").is_ok());
+        assert_eq!(case("ok", "echo 'LWJGL Version: 2.9.4'; sleep 3"), Ok(true));
         assert!(case("exit0", "exit 0").is_err());
         assert!(case("crash", "echo 'LWJGL Version'; exit 1").is_err());
-        assert!(case("hang", "sleep 5").is_err());
+        assert_eq!(case("hang", "sleep 5"), Ok(false));
         assert!(case("mods", "echo 'Incompatible mods found'; sleep 5").is_err());
     }
 }

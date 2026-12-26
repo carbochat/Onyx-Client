@@ -58,9 +58,9 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
         auth::Session { name: nick.into(), uuid: "0".repeat(32), token: "0".into() }
     };
 
-    let first = if install::is_modern(&java_mode, &onyx) { "ornithe" } else { "legacy" };
+    let profile = if install::is_modern(&java_mode) { "ornithe" } else { "legacy" };
     // Se un tentativo non apre la finestra si scende: mod, loader senza mod, vanilla (Java 8).
-    let config = settings::effective(first);
+    let config = settings::effective(profile);
     if !config.pre_launch.trim().is_empty() {
         status("Eseguo il comando pre-avvio…");
         let exit = settings::shell(&config.pre_launch, &onyx, &config.env)
@@ -70,10 +70,7 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
             return Err(format!("Comando pre-avvio fallito ({exit})"));
         }
     }
-    let mut failures = Vec::new();
-    let mod_count = std::cell::Cell::new(None);
-    for (profile, with_mods) in [(first, true), (first, false), ("vanilla", false)] {
-        let attempt = || -> Res<()> {
+    let attempt = || -> Res<String> {
             // La cache di remapping non è condivisibile tra Ornithe e Legacy Fabric.
             let last = onyx.join("profile.txt");
             if fs::read_to_string(&last).unwrap_or_default() != profile {
@@ -85,12 +82,14 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
             let java = java::ensure(major, custom, &mc, &onyx, &status)?;
             let game = install::prepare(&mc, &onyx, profile, &status)?;
             let classpath = env::join_paths(&game.classpath).map_err(|e| format!("Classpath non valido: {e}"))?;
-            log("avvio", &format!("profilo={profile} mod={with_mods} java={} mainClass={}", java.display(), game.main_class));
-            let mods_dir = match (with_mods, profile) {
-                (false, _) => Some(onyx.join("mods-none")),
-                (true, "legacy") => Some(onyx.join("mods-legacy")),
-                _ => None,
-            };
+            let mods_dir = onyx.join(if profile == "ornithe" { "mods" } else { "mods-legacy" });
+            let jars: Vec<String> = files::list(if profile == "ornithe" { Kind::Mods } else { Kind::Legacy })?
+                .into_iter()
+                .filter(|m| m.enabled)
+                .map(|m| m.name)
+                .collect();
+            log("avvio", &format!("profilo={profile} mainClass={}", game.main_class));
+            log("mod", &format!("cartella={} attive={}: {}", mods_dir.display(), jars.len(), jars.join(", ")));
             let wrapper = settings::split_args(&config.wrapper);
             let mut cmd = match wrapper.split_first() {
                 Some((program, args)) => {
@@ -115,7 +114,7 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
             ])
             .args(&game.jvm_args)
             .args((profile == "ornithe").then_some("--enable-native-access=ALL-UNNAMED"))
-            .args(mods_dir.filter(|_| profile != "vanilla").map(|d| format!("-Dfabric.modsFolder={}", d.display())))
+            .arg(format!("-Dfabric.modsFolder={}", mods_dir.display()))
             .arg(format!("-Djava.library.path={}", game.natives.display()))
             // Dopo i predefiniti, così gli argomenti utente hanno la precedenza.
             .args(settings::split_args(&config.jvm_args))
@@ -152,43 +151,31 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, java_path: 
             log("avvio", &format!("programma={:?} args={}", cmd.get_program(), shown.join(" ")));
             status("Avvio Java, attendo la finestra di Minecraft…");
             // logs/latest.log è di log4j: l'output del processo va in un file separato.
-            let output = logs.join(format!("game-{profile}{}.log", if with_mods { "-mod" } else { "" }));
+            let output = logs.join(format!("game-{profile}.log"));
             let (post, env, dir) = (config.post_exit.clone(), config.env.clone(), onyx.clone());
-            watch::run(&mut cmd, &output, Duration::from_secs(180), Duration::from_secs(8), move || {
+            let window = watch::run(&mut cmd, &output, Duration::from_secs(180), Duration::from_secs(8), move || {
                 if !post.trim().is_empty() {
                     if let Err(e) = settings::shell(&post, &dir, &env).status() {
                         warn("post-exit", &e.to_string());
                     }
                 }
             })?;
-            match watch::loaded_mods(&output).filter(|_| with_mods) {
+            let mods = match watch::loaded_mods(&output) {
                 Some((n, list)) => {
-                    log("mod", &format!("profilo {profile}: {n} mod caricate: {list}"));
-                    mod_count.set(Some(n));
+                    log("mod", &format!("il loader ha caricato {n} mod: {list}"));
+                    format!("loader {profile}, {n} mod")
                 }
-                None => log("mod", &format!("profilo {profile}: nessun elenco mod nell'output")),
-            }
-            Ok(())
-        };
-        match attempt() {
-            Ok(()) => {
-                let mode = match (profile, with_mods, mod_count.get()) {
-                    ("vanilla", ..) => "FALLBACK VANILLA, senza mod".to_string(),
-                    (_, false, _) => format!("SENZA MOD (loader {profile})"),
-                    (_, true, Some(n)) => format!("CON MOD: {n} caricate ({profile})"),
-                    (_, true, None) => format!("profilo {profile} con mod, conteggio non disponibile"),
-                };
-                log("avvio", &mode);
-                let why = failures.first().map(|f| format!(". Motivo: {f}")).unwrap_or_default();
-                return Ok(format!("{}{why}", with_warnings(&format!("Minecraft aperto · {mode}"))));
-            }
-            Err(e) => {
-                warn("avvio", &format!("tentativo {profile} (mod={with_mods}) fallito: {e}"));
-                failures.push(e);
-            }
-        }
-    }
-    Err(format!("Minecraft non si è aperto. {} Log in {}", failures.join(" | "), logs.display()))
+                None => {
+                    warn("mod", "il loader non ha stampato l'elenco delle mod");
+                    format!("loader {profile}, elenco mod non rilevato")
+                }
+            };
+            let state = if window { "Minecraft aperto" } else { "Processo attivo, finestra non ancora rilevata" };
+            Ok(format!("{state} · {mods}"))
+    };
+    attempt()
+        .map(|message| with_warnings(&message))
+        .map_err(|e| format!("Avvio moddato fallito ({profile}), vanilla non avviato: {e}. Log in {}", logs.display()))
 }
 
 fn with_warnings(message: &str) -> String {
