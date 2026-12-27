@@ -8,6 +8,7 @@ mod deps;
 mod files;
 mod install;
 mod instances;
+mod loaders;
 mod netcheck;
 mod java;
 mod preset;
@@ -94,9 +95,21 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
         let _ = app.emit("progress", None::<u32>);
         inst.java_path = java.to_string_lossy().into_owned();
         instances::save(&inst)?;
-        let game = install::prepare(&mc, &onyx, &game_dir, major == 25, &status)?;
+        let game = install::prepare(&mc, &onyx, &game_dir, &inst.loader, major, &status)?;
         let classpath = env::join_paths(&game.classpath).map_err(|e| format!("Classpath non valido: {e}"))?;
         let mods_dir = game_dir.join("mods");
+        let ornithe = inst.loader == "ornithe";
+        // Java 8: le mod inadatte vengono elencate, decide l'utente.
+        if !ornithe {
+            let bad = deps::incompatible(&mods_dir, major, &inst.loader);
+            if !bad.is_empty() {
+                for (file, reason) in &bad {
+                    diagnostic(app, &inst, console::cause(reason), reason, Some(file), false);
+                }
+                let names: Vec<&str> = bad.iter().map(|b| b.0.as_str()).collect();
+                return Err(format!("Rimuovi o disattiva queste mod incompatibili: {}", names.join(", ")));
+            }
+        }
         // Ripara le dipendenze mancanti prima di disattivare qualcosa.
         for id in deps::missing(&mods_dir) {
             let slug = match id.as_str() {
@@ -113,7 +126,7 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
         let mut removed = 0;
         for retry in 0..=RETRIES {
             status("Controllo le mod…");
-            for (file, reason) in deps::preflight(&mods_dir, major, &record) {
+            for (file, reason) in if ornithe { deps::preflight(&mods_dir, major, &record) } else { Vec::new() } {
                 diagnostic(app, &inst, console::cause(&reason), &reason, Some(&file), true);
                 removed += 1;
             }
@@ -144,7 +157,7 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
             .args(&game.jvm_args)
             .args(settings::split_args(&inst.jvm_flags))
             .args((major >= 17).then_some("--enable-native-access=ALL-UNNAMED"))
-            .arg(format!("-Dfabric.modsFolder={}", mods_dir.display()))
+            .args((inst.loader != "forge").then(|| format!("-Dfabric.modsFolder={}", mods_dir.display())))
             .arg(format!("-Djava.library.path={}", game.natives.display()))
             // Dopo i predefiniti, così gli argomenti utente hanno la precedenza.
             .args(settings::split_args(&config.jvm_args))
@@ -218,7 +231,7 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
                     let text = fs::read(&output).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
                     let _ = fs::write(&output, console::redact(&text));
                     match deps::culprit(&mods_dir, &text) {
-                        Some((file, line)) if retry < RETRIES && deps::disable(&mods_dir, &file) => {
+                        Some((file, line)) if ornithe && retry < RETRIES && deps::disable(&mods_dir, &file) => {
                             diagnostic(app, &inst, console::cause(&line), &line, Some(&file), true);
                             removed += 1;
                             status(&format!("Riavvio senza {file} ({}/{RETRIES})…", retry + 1));
@@ -234,11 +247,11 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
             let mods = match watch::loaded_mods(&output) {
                 Some((n, list)) => {
                     log("mod", &format!("il loader ha caricato {n} mod: {list}"));
-                    format!("Ornithe, {n} mod")
+                    format!("{}, {n} mod", inst.loader)
                 }
                 None => {
                     warn("mod", "il loader non ha stampato l'elenco delle mod");
-                    "Ornithe, elenco mod non rilevato".to_string()
+                    format!("{}, elenco mod non rilevato", inst.loader)
                 }
             };
             let state = if window { "Minecraft aperto" } else { "Processo attivo, finestra non ancora rilevata" };

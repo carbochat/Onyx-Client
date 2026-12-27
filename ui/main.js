@@ -263,6 +263,9 @@ async function loadInstances() {
   $("diagnostics").replaceChildren();
   $("diagnostics").hidden = true;
   $("netresult").textContent = "";
+  $("results").replaceChildren();
+  $("installed").textContent = "";
+  await refresh();
 }
 $("instance").addEventListener("change", () =>
   attempt(async () => {
@@ -274,7 +277,9 @@ $("clone").addEventListener("click", () =>
   attempt(async () => {
     setBusy(true);
     try {
-      status(`Creata ${await invoke("clone_instance", { java: Number($("clone-java").value) })}`);
+      const choice = $("clone-java").value;
+      const forge = choice === "forge";
+      status(`Creata ${await invoke("clone_instance", { java: forge ? 8 : Number(choice), forge })}`);
       await loadInstances();
     } finally {
       setBusy(false);

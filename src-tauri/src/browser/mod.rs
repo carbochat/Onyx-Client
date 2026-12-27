@@ -45,9 +45,14 @@ pub struct Target {
 }
 
 fn target() -> Res<Target> {
+    let loaders: &[&str] = match crate::instances::active()?.loader.as_str() {
+        "legacy-fabric" => &["legacy-fabric", "fabric"],
+        "forge" => &["forge"],
+        _ => &["ornithe"],
+    };
     let mods = crate::instances::dir()?.join("mods");
     mkdir(&mods)?;
-    Ok(Target { game_version: "1.8.9", loaders: &["ornithe"], mods })
+    Ok(Target { game_version: "1.8.9", loaders, mods })
 }
 
 #[tauri::command]

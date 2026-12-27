@@ -1,4 +1,4 @@
-use crate::{preset, util::*};
+use crate::{loaders, preset, util::*};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -109,7 +109,8 @@ fn library(
     let size = info["size"].as_u64();
     // Se il repository del profilo fallisce si prova quello Mojang.
     let path = fetch(&lib_roots, rel, &url, sha1, size)
-        .or_else(|e| fetch(&lib_roots, rel, &format!("https://libraries.minecraft.net/{rel}"), sha1, size).map_err(|_| e))?;
+        .or_else(|e| fetch(&lib_roots, rel, &format!("https://libraries.minecraft.net/{rel}"), sha1, size).map_err(|_| e))
+        .or_else(|e| fetch(&lib_roots, rel, &format!("https://repo1.maven.org/maven2/{rel}"), sha1, size).map_err(|_| e))?;
     if native {
         extract_natives(&path, natives)
     } else {
@@ -341,7 +342,27 @@ fn preset_mods(game: &Path, status: Status) {
     let _ = fs::write(marker, done.into_iter().collect::<Vec<_>>().join("\n"));
 }
 
-pub fn prepare(mc: &Path, onyx: &Path, game: &Path, preset: bool, status: Status) -> Res<Game> {
+/// Mod base delle istanze Legacy Fabric (Java 8).
+fn legacy_mods(game: &Path, status: Status) {
+    let marker = game.join("preset.done");
+    if marker.exists() {
+        return;
+    }
+    status("Scarico le mod Legacy Fabric…");
+    let mut seen = HashSet::new();
+    let mut ok = true;
+    for slug in ["legacy-fabric-api", "phosphor-legacy", "legacyvanillafix"] {
+        if let Err(e) = modrinth(slug, r#"["legacy-fabric","fabric"]"#, &game.join("mods"), &mut seen) {
+            warn("preset", &format!("{slug}: {e}"));
+            ok = false;
+        }
+    }
+    if ok {
+        let _ = fs::write(marker, "");
+    }
+}
+
+pub fn prepare(mc: &Path, onyx: &Path, game: &Path, loader: &str, java: u32, status: Status) -> Res<Game> {
     let roots = [mc.to_path_buf(), onyx.to_path_buf()];
     let natives = onyx.join("natives").join("1.8.9");
     let _ = fs::remove_dir_all(&natives);
@@ -359,9 +380,15 @@ pub fn prepare(mc: &Path, onyx: &Path, game: &Path, preset: bool, status: Status
         client["size"].as_u64(),
     )?;
 
-    status("Configuro Ornithe…");
-    // Nessun ripiego su vanilla: senza loader l'avvio si ferma con un errore.
-    let (fabric, upgrades) = ornithe_profile(onyx).map_err(|e| format!("Loader Ornithe non disponibile: {e}"))?;
+    status(&format!("Configuro {loader}…"));
+    // Nessun ripiego su vanilla: senza loader l'avvio si ferma con l'errore reale.
+    let empty = serde_json::json!({ "libraries": [] });
+    let (fabric, upgrades) = match loader {
+        "legacy-fabric" => loaders::legacy_fabric(onyx).map(|p| (p, empty)),
+        "forge" => loaders::forge(onyx).map(|p| (p, empty)),
+        _ => ornithe_profile(onyx),
+    }
+    .map_err(|e| format!("Loader {loader} non disponibile: {e}"))?;
     status("Controllo librerie…");
     let mut seen = HashSet::new();
     let mut classpath = Vec::new();
@@ -370,15 +397,18 @@ pub fn prepare(mc: &Path, onyx: &Path, game: &Path, preset: bool, status: Status
             library(lib, &roots, &mut seen, &mut classpath, &natives)?;
         }
     }
-    if !classpath.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("fabric-loader"))) {
-        warn("loader", &"Fabric Loader non riconosciuto nel classpath");
+    let needed = if loader == "forge" { "forge-" } else { "fabric-loader" };
+    if !classpath.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(needed))) {
+        return Err(format!("{needed} assente dal classpath: avvio annullato"));
     }
     classpath.push(jar);
 
     let assets = assets(&meta, mc, onyx, status)?;
-    // Il preset contiene mod Java 25: le altre istanze restano separate e senza.
-    if preset {
-        preset_mods(game, status);
+    match (loader, java) {
+        ("legacy-fabric", _) => legacy_mods(game, status),
+        // Il preset Ornithe contiene mod Java 25.
+        ("ornithe", 25) => preset_mods(game, status),
+        _ => {}
     }
 
     let strings = |v: &Value| -> Vec<String> {

@@ -61,11 +61,24 @@ fn load(id: &str) -> Res<Instance> {
     serde_json::from_value(v).map_err(|e| format!("instance.json non valido ({id}): {e}"))
 }
 
-fn create(id: &str, java: u32) -> Res<Instance> {
+fn default_loader(java: u32) -> &'static str {
+    if java == 8 { "legacy-fabric" } else { "ornithe" }
+}
+
+fn label(java: u32, loader: &str) -> String {
+    let loader = match loader {
+        "legacy-fabric" => "Legacy Fabric",
+        "forge" => "Forge",
+        _ => "Ornithe",
+    };
+    format!("1.8.9 {loader} · Java {java}")
+}
+
+fn create(id: &str, java: u32, loader: &str) -> Res<Instance> {
     let instance = Instance {
         id: id.into(),
-        nome: format!("1.8.9 · Java {java}"),
-        loader: "ornithe".into(),
+        nome: label(java, loader),
+        loader: loader.into(),
         java_version: java,
         java_path: String::new(),
         jvm_flags: flags(java).into(),
@@ -95,8 +108,17 @@ pub fn setup() -> Res<()> {
     let first = !root()?.join("java-25").join("instance.json").exists();
     for java in JAVA {
         let id = format!("java-{java}");
-        if load(&id).is_err() {
-            create(&id, java)?;
+        match load(&id) {
+            Err(_) => {
+                create(&id, java, default_loader(java))?;
+            }
+            // La 0.10 creava l'istanza Java 8 con Ornithe e senza mod.
+            Ok(mut i) if java == 8 && i.loader == "ornithe" => {
+                i.loader = "legacy-fabric".into();
+                i.nome = label(8, "legacy-fabric");
+                save(&i)?;
+            }
+            Ok(_) => {}
         }
     }
     if !first {
@@ -165,21 +187,26 @@ pub fn select_instance(id: String) -> Res<()> {
 
 /// Nuova cartella separata: copia impostazioni e solo le mod compatibili con quella Java.
 #[tauri::command]
-pub async fn clone_instance(java: u32) -> Res<String> {
-    if !JAVA.contains(&java) {
+pub async fn clone_instance(java: u32, forge: bool) -> Res<String> {
+    if !JAVA.contains(&java) || (forge && java != 8) {
         return Err("Versione Java non supportata".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
+        let previous = active()?;
         let source = dir()?;
-        let id = (2..).map(|n| format!("java-{java}-{n}")).find(|id| load(id).is_err()).ok_or("Troppe istanze")?;
-        let mut instance = create(&id, java)?;
-        instance.nome = format!("1.8.9 · Java {java} (copia)");
+        let loader = if forge { "forge" } else { default_loader(java) };
+        let prefix = if forge { "forge".to_string() } else { format!("java-{java}") };
+        let id = (2..).map(|n| format!("{prefix}-{n}")).find(|id| load(id).is_err()).ok_or("Troppe istanze")?;
+        let mut instance = create(&id, java, loader)?;
+        instance.nome = format!("{} (nuova)", label(java, loader));
         save(&instance)?;
         let target = path_of(&id)?;
         for name in ["config", "resourcepacks", "shaderpacks", "options.txt", "servers.dat"] {
             copy_tree(&source.join(name), &target.join(name))?;
         }
-        for file in deps::compatible(&source.join("mods"), java) {
+        // Le mod si copiano solo tra istanze con lo stesso loader.
+        let files = if previous.loader == loader { deps::compatible(&source.join("mods"), java) } else { Vec::new() };
+        for file in files {
             copy_tree(&source.join("mods").join(&file), &target.join("mods").join(&file))?;
         }
         set_active(&id)?;

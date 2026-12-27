@@ -79,7 +79,7 @@ fn scan(mods: &Path) -> Vec<Jar> {
             }
             let meta: Value = serde_json::from_str(&text).unwrap_or_default();
             let java = required_java(&mut zip, &meta);
-            if needs.is_none() {
+            if needs.is_none() && !file.is_empty() && zip.by_name("mcmod.info").is_err() {
                 warn("mod", &format!("{file}: nessun fabric.mod.json valido, il loader la ignora"));
             }
             let id = meta["id"].as_str().unwrap_or_default().to_string();
@@ -158,6 +158,56 @@ pub fn preflight(mods: &Path, java: u32, record: &Path) -> Vec<(String, String)>
             out.push((jar.file, reason));
         }
     }
+}
+
+/// Classi compilate per una Java più recente (campione escluso META-INF).
+fn newest_class(path: &Path) -> u32 {
+    let Some(mut zip) = fs::File::open(path).ok().and_then(|f| zip::ZipArchive::new(f).ok()) else { return 0 };
+    let names: Vec<String> = zip
+        .file_names()
+        .filter(|n| n.ends_with(".class") && !n.starts_with("META-INF") && !n.ends_with("module-info.class"))
+        .take(40)
+        .map(String::from)
+        .collect();
+    names
+        .iter()
+        .filter_map(|n| {
+            let mut header = [0u8; 8];
+            zip.by_name(n).ok()?.read_exact(&mut header).ok()?;
+            Some(u32::from(u16::from_be_bytes([header[6], header[7]])).saturating_sub(44))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Per le istanze Legacy Fabric e Forge: elenca i jar inadatti senza toccarli.
+pub fn incompatible(mods: &Path, java: u32, loader: &str) -> Vec<(String, String)> {
+    scan(mods)
+        .into_iter()
+        .filter_map(|jar| {
+            let path = mods.join(&jar.file);
+            let has = |name: &str| {
+                fs::File::open(&path)
+                    .ok()
+                    .and_then(|f| zip::ZipArchive::new(f).ok())
+                    .is_some_and(|mut z| z.by_name(name).is_ok())
+            };
+            let newest = jar.java.max(newest_class(&path));
+            let ornithe = jar.needs.iter().chain(jar.ids.iter()).any(|n| n.starts_with("osl") || n.starts_with("oneconfig"));
+            let reason = if newest > java {
+                format!("richiede Java {newest} (in uso Java {java})")
+            } else if loader == "forge" && has("fabric.mod.json") && !has("mcmod.info") {
+                "altro loader: mod Fabric in un'istanza Forge".into()
+            } else if loader == "legacy-fabric" && !has("fabric.mod.json") {
+                "altro loader: non è una mod Fabric".into()
+            } else if loader == "legacy-fabric" && ornithe {
+                "altro loader: mod Ornithe in un'istanza Legacy Fabric".into()
+            } else {
+                return None;
+            };
+            Some((jar.file, reason))
+        })
+        .collect()
 }
 
 /// Mod utilizzabili con la versione di Java indicata.

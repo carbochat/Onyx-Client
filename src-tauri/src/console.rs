@@ -34,6 +34,8 @@ fn line_cause(line: &str) -> Option<Cause> {
         ("Un file è bloccato (non è un errore di mod).", "Chiudi le altre finestre di Minecraft")
     } else if has(&["duplicato di"]) {
         ("La stessa mod è presente due volte.", "Rimuovi duplicato")
+    } else if has(&["altro loader"]) {
+        ("La mod è per un altro loader.", "Rimuovila o disattivala")
     } else if has(&["richiede Java", "UnsupportedClassVersionError"]) {
         ("La mod richiede un'altra versione di Java.", "Usa l'istanza Java 25 o disattivala")
     } else if has(&["dipendenza mancante", "requires"]) {

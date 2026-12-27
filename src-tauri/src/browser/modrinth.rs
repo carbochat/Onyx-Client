@@ -4,9 +4,6 @@ use serde_json::{json, Value};
 use std::{collections::HashSet, sync::OnceLock, time::Duration};
 
 const API: &str = "https://api.modrinth.com/v2";
-/// Famiglia Fabric utilizzabile per 1.8.9.
-const FAMILY: [&str; 3] = ["ornithe", "legacy-fabric", "fabric"];
-
 async fn get(path: &str, query: &[(&str, String)]) -> Res<Value> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     let client = CLIENT.get_or_init(|| {
@@ -46,7 +43,7 @@ fn project(target: &Target, h: &Value, id: &str) -> Project {
 }
 
 pub async fn search(target: &Target, query: &str) -> Res<Vec<Project>> {
-    let loaders: Vec<String> = FAMILY.iter().map(|l| format!("categories:{l}")).collect();
+    let loaders: Vec<String> = target.loaders.iter().map(|l| format!("categories:{l}")).collect();
     let base = json!([["project_type:mod"], [format!("versions:{}", target.game_version)]]);
     let mut strict = base.clone();
     if let Some(a) = strict.as_array_mut() {
