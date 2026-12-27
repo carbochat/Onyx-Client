@@ -48,9 +48,11 @@ fn reason(text: &str) -> String {
     line.chars().take(300).collect()
 }
 
+pub const CLEAN_EXIT: &str = "Minecraft si è chiuso normalmente (exit code 0) prima di mostrare la finestra";
+
 pub enum Event {
-    /// Errore di rete comparso mentre si gioca.
-    Network,
+    /// Riga con un errore di rete comparsa mentre si gioca.
+    Network(String),
     Exit(Option<ExitStatus>),
 }
 
@@ -77,6 +79,10 @@ pub fn run(
         thread::sleep(Duration::from_millis(250));
         let text = read(log_path);
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            // Uscita pulita: non è un errore di mod.
+            if status.success() {
+                return Err(CLEAN_EXIT.into());
+            }
             return Err(format!("Java si è chiuso ({status}): {}", reason(&read(log_path))));
         }
         // Errore fatale: chiude il processo così la mod colpevole può essere isolata.
@@ -109,9 +115,13 @@ pub fn run(
                     break None;
                 }
             }
-            if !network && read(&path).contains("getsockopt") {
+            let text = read(&path);
+            let line = text.lines().find(|l| {
+                ["getsockopt", "UnknownHostException", "Connection refused"].iter().any(|w| l.contains(w))
+            });
+            if let Some(line) = line.filter(|_| !network) {
                 network = true;
-                on_event(Event::Network);
+                on_event(Event::Network(line.trim().to_string()));
             }
         };
         log("gioco", &format!("chiuso con {status:?}"));

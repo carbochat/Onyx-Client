@@ -34,6 +34,8 @@ struct Jar {
     ids: HashSet<String>,
     needs: Vec<String>,
     java: u32,
+    id: String,
+    version: Vec<u64>,
 }
 
 /// Java richiesto: `depends.java` e versione di classe degli entrypoint.
@@ -80,7 +82,14 @@ fn scan(mods: &Path) -> Vec<Jar> {
             if needs.is_none() {
                 warn("mod", &format!("{file}: nessun fabric.mod.json valido, il loader la ignora"));
             }
-            Some(Jar { file, ids, needs: needs.unwrap_or_default(), java })
+            let id = meta["id"].as_str().unwrap_or_default().to_string();
+            let version = meta["version"]
+                .as_str()
+                .unwrap_or_default()
+                .split(|c: char| !c.is_ascii_digit())
+                .filter_map(|p| p.parse().ok())
+                .collect();
+            Some(Jar { file, ids, needs: needs.unwrap_or_default(), java, id, version })
         })
         .collect()
 }
@@ -119,6 +128,19 @@ pub fn preflight(mods: &Path, java: u32, record: &Path) -> Vec<(String, String)>
     let _ = fs::remove_file(record);
     let mut jars = scan(mods);
     let mut out = Vec::new();
+    // Stessa mod due volte (es. ornithe-standard-libraries): resta la versione più alta.
+    jars.sort_by(|a, b| a.id.cmp(&b.id).then(b.version.cmp(&a.version)));
+    let mut i = 1;
+    while i < jars.len() {
+        if !jars[i].id.is_empty() && jars[i].id == jars[i - 1].id {
+            let extra = jars.remove(i);
+            if disable(mods, &extra.file) {
+                out.push((extra.file, format!("duplicato di {}", jars[i - 1].file)));
+            }
+        } else {
+            i += 1;
+        }
+    }
     loop {
         let problem = jars.iter().enumerate().find_map(|(i, jar)| {
             if jar.java > java {
@@ -136,6 +158,20 @@ pub fn preflight(mods: &Path, java: u32, record: &Path) -> Vec<(String, String)>
             out.push((jar.file, reason));
         }
     }
+}
+
+/// Mod utilizzabili con la versione di Java indicata.
+pub fn compatible(mods: &Path, java: u32) -> Vec<String> {
+    scan(mods).into_iter().filter(|j| j.java <= java).map(|j| j.file).collect()
+}
+
+/// Mod note che modificano la rete di Minecraft.
+pub fn network_mods(mods: &Path) -> Vec<String> {
+    scan(mods)
+        .into_iter()
+        .map(|j| j.file)
+        .filter(|f| ["sarcio", "slipstream"].iter().any(|n| f.to_lowercase().contains(n)))
+        .collect()
 }
 
 fn after<'a>(line: &'a str, marker: &str, end: char) -> Option<&'a str> {

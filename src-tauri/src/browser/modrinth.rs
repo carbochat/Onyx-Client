@@ -157,7 +157,7 @@ async fn install_version(target: &Target, main: Value) -> Res<InstallResult> {
     let mut seen: HashSet<String> = main["project_id"].as_str().map(String::from).into_iter().collect();
     while let Some((project, version)) = queue.pop() {
         let Some(key) = project.clone().or_else(|| version.clone()) else { continue };
-        if !seen.insert(key.clone()) {
+        if key.to_lowercase().contains("axolotl") || !seen.insert(key.clone()) {
             continue;
         }
         let found = match (&project, &version) {

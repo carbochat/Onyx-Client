@@ -11,6 +11,7 @@ pub struct Mod {
 pub const EXCLUDED: [&str; 2] = ["I8Eiesvj", "hbSfT032"];
 
 pub const PRESET: &[Mod] = &[
+    Mod { id: "obfJASPU", version: "GI8iV9qt", file: "polycrosshair-2.1.1+1.8.9.jar", url: "https://cdn.modrinth.com/data/obfJASPU/versions/GI8iV9qt/polycrosshair-2.1.1%2B1.8.9.jar", hash: "9510b1881e7ac5f96382bc689080836b6ff4d42cd6b1638aecc5b843bd4e09e7c9fea220bf14bf1d253a08d628fae693d7ae0852cd93571c0f8fb478bf46352b" },
     Mod { id: "S1v2ASLQ", version: "L44EVfmS", file: "freelook-ornithe-3.0.0+1.8.9.jar", url: "https://cdn.modrinth.com/data/S1v2ASLQ/versions/L44EVfmS/freelook-ornithe-3.0.0%2B1.8.9.jar", hash: "266411da44b4847a5a38d95d97c4b8c112943574c416a4252791c379e78d1cd159e3d7fec09cee26faa8ab981b00e90c6f50e678d5cd50e16561fbbe64847d06" },
     Mod { id: "KMtOZMrU", version: "LrMQqTQI", file: "Keyyyyyyyy-3.2.0+fabric.jar", url: "https://cdn.modrinth.com/data/KMtOZMrU/versions/LrMQqTQI/Keyyyyyyyy-3.2.0%2Bfabric.jar", hash: "0559e5276a7cda8090704cadfdd1b41a5828779c2fd7249cf01e161ffc5d727f30de6595190dab11124090c45f8ded01282531f338bc575f2d9f11f3f994781a" },
     Mod { id: "KRkUREPv", version: "Difq6vJ8", file: "PolyZoom-1.0.6.jar", url: "https://cdn.modrinth.com/data/KRkUREPv/versions/Difq6vJ8/PolyZoom-1.0.6.jar", hash: "a037dbeef0fa802217d8000e1ef56c0bdd7920efebfc71be85f64d23f736399b715cb9f66f225eb1abb905fcc7577a83b7d6cbe1fe6482579308c3ea8edf814e" },

@@ -20,23 +20,38 @@ pub fn redact(text: &str) -> String {
     lines.join("\n")
 }
 
-pub fn cause(text: &str) -> &'static str {
-    let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
-    if has(&["getsockopt", "Connection timed out", "UnknownHostException", "Connection refused"]) {
-        "Errore di rete: server o connessione non raggiungibili. Controlla connessione e firewall, poi riprova."
-    } else if has(&["UnsupportedClassVersionError", "richiede Java"]) {
-        "La mod è compilata per una versione di Java non compatibile."
-    } else if has(&["Mixin", "mixin"]) {
-        "Errore Mixin: la mod è in conflitto con il gioco o con un'altra mod."
-    } else if has(&["Incompatible mods", "requires", "dipendenza mancante"]) {
-        "Manca una dipendenza o due mod sono incompatibili."
+type Cause = (&'static str, &'static str);
+
+fn line_cause(line: &str) -> Option<Cause> {
+    let has = |words: &[&str]| words.iter().any(|w| line.contains(w));
+    Some(if has(&["UnknownHostException"]) {
+        ("Indirizzo del server non trovato.", "Controlla IP/dominio o cambia DNS")
+    } else if has(&["Connection refused"]) {
+        ("Il server rifiuta la connessione.", "Server offline o porta chiusa")
+    } else if has(&["getsockopt", "Connection timed out", "connect timed out", "ConnectException"]) {
+        ("Il server non risponde.", "Controlla firewall di javaw, IPv4/DNS, Sarcio/slipstream o se il server è offline")
+    } else if has(&["FileSystemException"]) || (line.contains("latest.log") && has(&["another process", "altro processo"])) {
+        ("Un file è bloccato (non è un errore di mod).", "Chiudi le altre finestre di Minecraft")
+    } else if has(&["duplicato di"]) {
+        ("La stessa mod è presente due volte.", "Rimuovi duplicato")
+    } else if has(&["richiede Java", "UnsupportedClassVersionError"]) {
+        ("La mod richiede un'altra versione di Java.", "Usa l'istanza Java 25 o disattivala")
+    } else if has(&["dipendenza mancante", "requires"]) {
+        ("Manca una mod necessaria.", "Installa la dipendenza indicata")
+    } else if line.contains("ixin") && has(&["rror", "xception", "failed"]) {
+        ("La mod è in conflitto con il gioco.", "Disattivala")
     } else if has(&["NoClassDefFoundError", "ClassNotFoundException", "NoSuchMethodError", "NoSuchFieldError"]) {
-        "Una mod usa codice assente in questa versione: è incompatibile o le manca una libreria."
+        ("Mod incompatibile o libreria mancante.", "Disattivala o aggiornala")
     } else if has(&["OutOfMemoryError", "Could not reserve enough space"]) {
-        "Memoria insufficiente: cambia la RAM assegnata e riprova."
+        ("Memoria insufficiente.", "Cambia la RAM assegnata")
     } else {
-        "Il gioco si è chiuso con un errore. Riprova; se si ripete, copia il report."
-    }
+        return None;
+    })
+}
+
+/// Causa e azione in una riga, dalla prima riga riconosciuta.
+pub fn cause(text: &str) -> Cause {
+    text.lines().find_map(line_cause).unwrap_or(("Il gioco si è chiuso con un errore.", "Riprova; se si ripete, copia il report"))
 }
 
 fn tail(path: std::path::PathBuf, count: usize) -> String {
@@ -62,18 +77,21 @@ pub fn clear_log() -> Res<()> {
 #[tauri::command]
 pub fn diagnostic_report() -> Res<String> {
     let dir = onyx_dir()?;
+    let instance = crate::instances::active()?;
     let mods: Vec<String> = files::list(files::Kind::Mods)?
         .into_iter()
         .map(|m| format!("[{}] {}", if m.enabled { "x" } else { " " }, m.name))
         .collect();
     Ok(redact(&format!(
-        "Onyx {} · 1.8.9 Ornithe · GraalVM 25 · {} {}\n\n== Mod ==\n{}\n\n== launcher.log ==\n{}\n\n== gioco ==\n{}\n",
+        "Onyx {} · 1.8.9 Ornithe · {} · Java {} · {} {}\n\n== Mod ==\n{}\n\n== launcher.log ==\n{}\n\n== gioco ==\n{}\n",
         env!("CARGO_PKG_VERSION"),
+        instance.id,
+        instance.java_version,
         std::env::consts::OS,
         std::env::consts::ARCH,
         mods.join("\n"),
         tail(dir.join("launcher.log"), 200),
-        tail(dir.join("logs").join("game.log"), 150),
+        tail(crate::instances::dir()?.join("logs").join("game.log"), 150),
     )))
 }
 
@@ -89,6 +107,8 @@ mod tests {
     fn redacts_and_explains() {
         let out = super::redact("a\n(Session ID is token:SECRET:1)\nb");
         assert!(!out.contains("SECRET") && out.contains('a'));
-        assert!(super::cause("Connection timed out: getsockopt").starts_with("Errore di rete"));
+        assert!(super::cause("Connection timed out: getsockopt").1.contains("firewall"));
+        assert!(super::cause("java.net.UnknownHostException: x").1.contains("DNS"));
+        assert!(super::cause("loading mixin config").0.starts_with("Il gioco"));
     }
 }

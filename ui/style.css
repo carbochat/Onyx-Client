@@ -59,3 +59,6 @@ li button.confirm{color:var(--bad)}
 #code b{display:block;font-size:22px;color:var(--accent)}
 #log{flex:1;min-height:0;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 Consolas,monospace;user-select:text}
 body.drag #files-view{border:1px dashed var(--accent)}
+select.field{max-width:100%}
+.row .field{flex:1;min-width:0}
+#netresult{color:var(--muted);overflow-wrap:anywhere;user-select:text}

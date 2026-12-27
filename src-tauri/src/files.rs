@@ -1,4 +1,4 @@
-use crate::util::*;
+use crate::{instances, util::*};
 use serde::Serialize;
 use std::{
     fs,
@@ -20,7 +20,7 @@ impl Kind {
         }
     }
     fn dir(self) -> Res<PathBuf> {
-        let d = onyx_dir()?.join(match self {
+        let d = instances::dir()?.join(match self {
             Kind::Mods => "mods",
             Kind::Packs => "resourcepacks",
         });
@@ -36,7 +36,7 @@ pub struct Entry {
 }
 
 fn options() -> Res<PathBuf> {
-    Ok(onyx_dir()?.join("options.txt"))
+    Ok(instances::dir()?.join("options.txt"))
 }
 
 /// Resource pack attivi secondo options.txt.
@@ -70,11 +70,16 @@ fn file(kind: Kind, name: &str) -> Res<PathBuf> {
 }
 
 pub fn setup() -> Res<()> {
-    let onyx = onyx_dir()?;
-    for dir in ["mods", "resourcepacks", "logs", "runtimes"] {
-        mkdir(&onyx.join(dir))?;
-    }
-    Ok(())
+    mkdir(&onyx_dir()?.join("runtimes"))?;
+    instances::setup()
+}
+
+/// Apre in Esplora file la stessa cartella che usa il gioco.
+#[tauri::command]
+pub fn open_folder(kind: Kind) -> Res<()> {
+    let dir = kind.dir()?;
+    let program = if cfg!(windows) { "explorer.exe" } else { "xdg-open" };
+    std::process::Command::new(program).arg(&dir).spawn().map(|_| ()).map_err(|e| err("Impossibile aprire", &dir, e))
 }
 
 pub fn list(kind: Kind) -> Res<Vec<Entry>> {

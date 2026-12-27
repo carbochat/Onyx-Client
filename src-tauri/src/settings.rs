@@ -111,7 +111,7 @@ pub async fn storage_info() -> Res<Value> {
         let row = |name: &str, path: std::path::PathBuf| json!({ "name": name, "path": path.to_string_lossy(), "bytes": size(&path) });
         let cache: u64 = CACHE.iter().map(|c| size(&root.join(c))).sum();
         Ok(json!({
-            "rows": [row("data", root.clone()), row("mods", root.join("mods")), row("java", root.join("runtimes"))],
+            "rows": [row("data", root.clone()), row("mods", crate::instances::dir()?.join("mods")), row("java", root.join("runtimes"))],
             "cache": cache
         }))
     })
@@ -122,8 +122,8 @@ pub async fn storage_info() -> Res<Value> {
 #[tauri::command]
 pub fn clear_cache() -> Res<()> {
     let root = onyx_dir()?;
-    for name in CACHE {
-        let path = root.join(name);
+    let fabric = crate::instances::dir()?.join(".fabric");
+    for path in CACHE.iter().map(|n| root.join(n)).chain([fabric]) {
         let result = if path.is_dir() { fs::remove_dir_all(&path) } else if path.exists() { fs::remove_file(&path) } else { Ok(()) };
         result.map_err(|e| err("Cache in uso (chiudi il gioco):", &path, e))?;
     }

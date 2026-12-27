@@ -45,7 +45,7 @@ pub struct Target {
 }
 
 fn target() -> Res<Target> {
-    let mods = onyx_dir()?.join("mods");
+    let mods = crate::instances::dir()?.join("mods");
     mkdir(&mods)?;
     Ok(Target { game_version: "1.8.9", loaders: &["ornithe"], mods })
 }

@@ -240,6 +240,9 @@ fn ornithe_profile(onyx: &Path) -> Res<(Value, Value)> {
 
 /// Scarica un progetto Modrinth e le dipendenze richieste. Ok anche se non esiste.
 fn modrinth(project: &str, loaders: &str, mods: &Path, seen: &mut HashSet<String>) -> Res<()> {
+    if project.to_lowercase().contains("axolotl") {
+        return Ok(());
+    }
     if !project.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') || !seen.insert(project.into()) {
         return Ok(());
     }
@@ -272,11 +275,11 @@ fn modrinth(project: &str, loaders: &str, mods: &Path, seen: &mut HashSet<String
 }
 
 /// Preset Ornithe: ogni errore viene saltato e ritentato al prossimo avvio.
-fn preset_mods(onyx: &Path, status: Status) {
-    let marker = onyx.join("preset.done");
+fn preset_mods(game: &Path, status: Status) {
+    let marker = game.join("preset.done");
     let mut done: HashSet<String> =
         fs::read_to_string(&marker).unwrap_or_default().lines().map(String::from).collect();
-    let mods = onyx.join("mods");
+    let mods = game.join("mods");
     let mut seen: HashSet<String> = preset::PRESET.iter().map(|m| m.id.to_string()).collect();
     seen.extend(preset::EXCLUDED.map(String::from));
     for (i, m) in preset::PRESET.iter().enumerate() {
@@ -338,7 +341,7 @@ fn preset_mods(onyx: &Path, status: Status) {
     let _ = fs::write(marker, done.into_iter().collect::<Vec<_>>().join("\n"));
 }
 
-pub fn prepare(mc: &Path, onyx: &Path, status: Status) -> Res<Game> {
+pub fn prepare(mc: &Path, onyx: &Path, game: &Path, preset: bool, status: Status) -> Res<Game> {
     let roots = [mc.to_path_buf(), onyx.to_path_buf()];
     let natives = onyx.join("natives").join("1.8.9");
     let _ = fs::remove_dir_all(&natives);
@@ -373,7 +376,10 @@ pub fn prepare(mc: &Path, onyx: &Path, status: Status) -> Res<Game> {
     classpath.push(jar);
 
     let assets = assets(&meta, mc, onyx, status)?;
-    preset_mods(onyx, status);
+    // Il preset contiene mod Java 25: le altre istanze restano separate e senza.
+    if preset {
+        preset_mods(game, status);
+    }
 
     let strings = |v: &Value| -> Vec<String> {
         v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(String::from)).collect()

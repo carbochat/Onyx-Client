@@ -7,6 +7,8 @@ mod settings;
 mod deps;
 mod files;
 mod install;
+mod instances;
+mod netcheck;
 mod java;
 mod preset;
 mod util;
@@ -27,9 +29,13 @@ use util::*;
 const OPTIONS: &str = "fancyGraphics:false\nrenderDistance:8\nao:0\nrenderClouds:false\nparticles:2\nenableVsync:false\nmaxFps:260\nuseVbo:true\nfboEnable:true\nmipmapLevels:0\nentityShadows:false\nanaglyph3d:false\n";
 
 /// Pannello diagnostico in Home e Console.
-fn diagnostic(app: &AppHandle, cause: &str, detail: &str, file: Option<&str>, disabled: bool) {
-    error("diagnosi", &format!("{cause} [{}] {}", file.unwrap_or("-"), console::redact(detail)));
-    let _ = app.emit("diagnostic", serde_json::json!({ "cause": cause, "detail": console::redact(detail), "file": file, "disabled": disabled }));
+fn diagnostic(app: &AppHandle, inst: &instances::Instance, (cause, action): (&str, &str), detail: &str, file: Option<&str>, disabled: bool) {
+    let detail = console::redact(detail);
+    error("diagnosi", &format!("{} Java {} [{}] {cause} {action}: {detail}", inst.id, inst.java_version, file.unwrap_or("-")));
+    let _ = app.emit(
+        "diagnostic",
+        serde_json::json!({ "instance": inst.id, "java": inst.java_version, "cause": cause, "action": action, "detail": detail, "file": file, "disabled": disabled }),
+    );
 }
 
 fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<String> {
@@ -38,10 +44,12 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
     };
     let mc = data_dir()?.join(".minecraft");
     let onyx = onyx_dir()?;
-    let logs = onyx.join("logs");
     WARNINGS.store(0, Ordering::Relaxed);
     files::setup()?;
-    let options = onyx.join("options.txt");
+    let mut inst = instances::active()?;
+    let game_dir = instances::dir()?;
+    let logs = game_dir.join("logs");
+    let options = game_dir.join("options.txt");
     if !options.exists() {
         if let Err(e) = fs::write(&options, OPTIONS) {
             warn("avvio", &err("Impossibile scrivere", &options, e));
@@ -68,7 +76,7 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
     let config = settings::load().global;
     if !config.pre_launch.trim().is_empty() {
         status("Eseguo il comando pre-avvio…");
-        let exit = settings::shell(&config.pre_launch, &onyx, &config.env)
+        let exit = settings::shell(&config.pre_launch, &game_dir, &config.env)
             .status()
             .map_err(|e| format!("Comando pre-avvio non eseguibile: {e}"))?;
         if !exit.success() {
@@ -80,12 +88,15 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
         let _ = app.emit("progress", percent);
     };
     const RETRIES: u32 = 3;
-    let attempt = || -> Res<String> {
-        let java = java::ensure(&onyx, &progress)?;
+    let mut attempt = || -> Res<String> {
+        let major = inst.java_version;
+        let java = java::ensure(major, &onyx, &mc, &progress)?;
         let _ = app.emit("progress", None::<u32>);
-        let game = install::prepare(&mc, &onyx, &status)?;
+        inst.java_path = java.to_string_lossy().into_owned();
+        instances::save(&inst)?;
+        let game = install::prepare(&mc, &onyx, &game_dir, major == 25, &status)?;
         let classpath = env::join_paths(&game.classpath).map_err(|e| format!("Classpath non valido: {e}"))?;
-        let mods_dir = onyx.join("mods");
+        let mods_dir = game_dir.join("mods");
         // Ripara le dipendenze mancanti prima di disattivare qualcosa.
         for id in deps::missing(&mods_dir) {
             let slug = match id.as_str() {
@@ -98,16 +109,16 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
                 warn("riparazione", &format!("{slug}: {e}"));
             }
         }
-        let record = onyx.join("autodisabled.txt");
+        let record = game_dir.join("autodisabled.txt");
         let mut removed = 0;
         for retry in 0..=RETRIES {
             status("Controllo le mod…");
-            for (file, reason) in deps::preflight(&mods_dir, 25, &record) {
-                diagnostic(app, console::cause(&reason), &reason, Some(&file), true);
+            for (file, reason) in deps::preflight(&mods_dir, major, &record) {
+                diagnostic(app, &inst, console::cause(&reason), &reason, Some(&file), true);
                 removed += 1;
             }
             let jars: Vec<String> = files::list(Kind::Mods)?.into_iter().filter(|m| m.enabled).map(|m| m.name).collect();
-            log("avvio", &format!("GraalVM 25, mainClass={}", game.main_class));
+            log("avvio", &format!("istanza={} Java {major} mainClass={}", inst.id, game.main_class));
             log("mod", &format!("cartella={} attive={}: {}", mods_dir.display(), jars.len(), jars.join(", ")));
             let wrapper = settings::split_args(&config.wrapper);
             let mut cmd = match wrapper.split_first() {
@@ -125,14 +136,14 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
             cmd.args([
                 format!("-Xms{xms}M"),
                 format!("-Xmx{xmx}M"),
-                "-Djava.net.preferIPv4Stack=true".into(),
                 "-XX:+UseG1GC".into(),
                 "-XX:MaxGCPauseMillis=32".into(),
                 "-XX:+ParallelRefProcEnabled".into(),
                 "-XX:+DisableExplicitGC".into(),
             ])
             .args(&game.jvm_args)
-            .arg("--enable-native-access=ALL-UNNAMED")
+            .args(settings::split_args(&inst.jvm_flags))
+            .args((major >= 17).then_some("--enable-native-access=ALL-UNNAMED"))
             .arg(format!("-Dfabric.modsFolder={}", mods_dir.display()))
             .arg(format!("-Djava.library.path={}", game.natives.display()))
             // Dopo i predefiniti, così gli argomenti utente hanno la precedenza.
@@ -145,11 +156,11 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
             .args(["--uuid", &session.uuid, "--accessToken", &session.token])
             .args(["--userProperties", "{}", "--userType", if online { "msa" } else { "legacy" }])
             .arg("--gameDir")
-            .arg(&onyx)
+            .arg(&game_dir)
             .arg("--assetsDir")
             .arg(&game.assets)
             .args(settings::split_args(&config.game_args))
-            .current_dir(&onyx);
+            .current_dir(&game_dir);
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -171,13 +182,17 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
             status("Avvio Java, attendo la finestra di Minecraft…");
             // logs/latest.log è di log4j: l'output del processo va in un file separato.
             let output = logs.join("game.log");
-            let (post, env, dir) = (config.post_exit.clone(), config.env.clone(), onyx.clone());
-            let (handle, mods_path, output_path) = (app.clone(), mods_dir.clone(), output.clone());
+            let (handle, mods_path, output_path, current) = (app.clone(), mods_dir.clone(), output.clone(), inst.clone());
+            let (post, env, dir) = (config.post_exit.clone(), config.env.clone(), game_dir.clone());
             let window = watch::run(&mut cmd, &output, Duration::from_secs(180), Duration::from_secs(8), move |event| {
                 let status = match event {
-                    watch::Event::Network => {
-                        let line = "Connection timed out: getsockopt";
-                        return diagnostic(&handle, console::cause(line), line, None, false);
+                    watch::Event::Network(line) => {
+                        diagnostic(&handle, &current, console::cause(&line), &line, None, false);
+                        for file in deps::network_mods(&mods_path) {
+                            let cause = ("Questa mod modifica la rete.", "Prova a disattivarla");
+                            diagnostic(&handle, &current, cause, "possibile causa del timeout", Some(&file), false);
+                        }
+                        return;
                     }
                     watch::Event::Exit(status) => status,
                 };
@@ -188,7 +203,7 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
                     let found = deps::culprit(&mods_path, &text);
                     let detail = found.as_ref().map(|f| f.1.clone()).unwrap_or_else(|| format!("{status:?}"));
                     let cause = console::cause(if found.is_some() { &detail } else { &text });
-                    diagnostic(&handle, cause, &detail, found.as_ref().map(|f| f.0.as_str()), false);
+                    diagnostic(&handle, &current, cause, &detail, found.as_ref().map(|f| f.0.as_str()), false);
                 }
                 if !post.trim().is_empty() {
                     if let Err(e) = settings::shell(&post, &dir, &env).status() {
@@ -198,18 +213,19 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
             });
             let window = match window {
                 Ok(window) => window,
+                Err(e) if e == watch::CLEAN_EXIT => return Err(e),
                 Err(e) => {
                     let text = fs::read(&output).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
                     let _ = fs::write(&output, console::redact(&text));
                     match deps::culprit(&mods_dir, &text) {
                         Some((file, line)) if retry < RETRIES && deps::disable(&mods_dir, &file) => {
-                            diagnostic(app, console::cause(&line), &line, Some(&file), true);
+                            diagnostic(app, &inst, console::cause(&line), &line, Some(&file), true);
                             removed += 1;
                             status(&format!("Riavvio senza {file} ({}/{RETRIES})…", retry + 1));
                             continue;
                         }
                         found => {
-                            diagnostic(app, console::cause(&text), &e, found.as_ref().map(|f| f.0.as_str()), false);
+                            diagnostic(app, &inst, console::cause(&text), &e, found.as_ref().map(|f| f.0.as_str()), false);
                             return Err(e);
                         }
                     }
@@ -345,6 +361,11 @@ fn main() {
             ms_portal,
             ms_logout,
             list_files,
+            files::open_folder,
+            instances::list_instances,
+            instances::select_instance,
+            instances::clone_instance,
+            netcheck::net_check,
             add_files,
             pick_files,
             toggle_file,

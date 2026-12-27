@@ -17,7 +17,7 @@ const attempt = async (fn) => {
 };
 const setBusy = (v) => {
   busy = v;
-  $("play").disabled = $("login").disabled = v;
+  $("play").disabled = $("login").disabled = $("instance").disabled = $("clone").disabled = v;
 };
 
 for (const id of ["nick", "ram"]) {
@@ -217,15 +217,15 @@ listen("progress", ({ payload }) => {
   $("track").hidden = payload === null;
   $("bar").style.width = `${payload ?? 0}%`;
 });
-listen("diagnostic", ({ payload: { cause, detail, file, disabled } }) => {
+listen("diagnostic", ({ payload: { instance, java, cause, action: advice, detail, file, disabled } }) => {
   const box = document.createElement("div");
   box.className = "diag";
   const text = document.createElement("div");
   const title = document.createElement("b");
   const info = document.createElement("small");
   title.textContent = file ? `${file}${disabled ? " · disattivata" : ""}` : "Problema rilevato";
-  info.textContent = detail;
-  text.append(title, ` — ${cause}`, info);
+  info.textContent = `${instance} · Java ${java} · ${detail}`;
+  text.append(title, ` — ${cause} → ${advice}`, info);
   box.append(text);
   const action = (label, run) => {
     const button = document.createElement("button");
@@ -251,3 +251,48 @@ listen("diagnostic", ({ payload: { cause, detail, file, disabled } }) => {
   $("diagnostics").append(box);
   $("diagnostics").hidden = false;
 });
+
+// --- Istanze e rete ---
+async function loadInstances() {
+  const { active, list } = await invoke("list_instances");
+  $("instance").replaceChildren(
+    ...list.map((i) => new Option(`${i.id} — ${i.nome}`, i.id, false, i.id === active)),
+  );
+  const current = list.find((i) => i.id === active);
+  $("stack").textContent = `Onyx • 1.8.9 • ${current.java_version === 25 ? "GraalVM" : "Java"} ${current.java_version}`;
+  $("diagnostics").replaceChildren();
+  $("diagnostics").hidden = true;
+  $("netresult").textContent = "";
+}
+$("instance").addEventListener("change", () =>
+  attempt(async () => {
+    await invoke("select_instance", { id: $("instance").value });
+    await loadInstances();
+  }),
+);
+$("clone").addEventListener("click", () =>
+  attempt(async () => {
+    setBusy(true);
+    try {
+      status(`Creata ${await invoke("clone_instance", { java: Number($("clone-java").value) })}`);
+      await loadInstances();
+    } finally {
+      setBusy(false);
+    }
+  }),
+);
+$("netcheck").addEventListener("click", () =>
+  attempt(async () => {
+    $("netcheck").disabled = true;
+    $("netresult").textContent = "Controllo…";
+    try {
+      $("netresult").textContent = await invoke("net_check", { host: $("server").value });
+    } catch (e) {
+      $("netresult").textContent = String(e);
+    } finally {
+      $("netcheck").disabled = false;
+    }
+  }),
+);
+$("open").addEventListener("click", () => attempt(() => invoke("open_folder", { kind: tab })));
+attempt(loadInstances);
