@@ -96,6 +96,27 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, gui: bool) 
         let game = install::prepare(&mc, &onyx, &game_dir, &inst.loader, &status)?;
         let overlay = if gui { Some(overlay::install(&onyx)?) } else { None };
         let classpath = env::join_paths(game.classpath.iter().chain(overlay.iter())).map_err(|e| format!("Classpath non valido: {e}"))?;
+        // La cache di Fabric contiene il gioco già convertito: se cambia loader o intermediary
+        // (es. istanza usata prima con Ornithe) va ricreata, altrimenti il gioco va in crash.
+        if inst.loader != "forge" {
+            let key: Vec<String> = game
+                .classpath
+                .iter()
+                .filter_map(|p| p.file_name()?.to_str().map(String::from))
+                .filter(|n| n.contains("fabric-loader") || n.contains("intermediary"))
+                .collect();
+            let key = key.join("|");
+            let marker = game_dir.join("loader.cache-key");
+            if fs::read_to_string(&marker).unwrap_or_default() != key {
+                let cache = game_dir.join(".fabric");
+                if cache.exists() {
+                    unlock(|| fs::remove_dir_all(&cache))
+                        .map_err(|e| err("Chiudi Minecraft: impossibile ricreare la cache", &cache, e))?;
+                    log("loader", "cache .fabric di un altro loader eliminata");
+                }
+                fs::write(&marker, &key).map_err(|e| err("Impossibile scrivere", &marker, e))?;
+            }
+        }
         let mods_dir = game_dir.join("mods");
         // Le mod inadatte a Java 8 o di un altro loader vengono elencate: decide l'utente.
         let bad = deps::incompatible(&mods_dir, 8, &inst.loader);
@@ -131,20 +152,13 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, gui: bool) 
             cmd.envs(settings::env_pairs(&config.env));
             let xmx = if config.xmx_mb > 0 { config.xmx_mb.max(512) } else { ram.clamp(2, 8) * 1024 };
             let xms = if config.xms_mb > 0 { config.xms_mb } else { 1024 }.min(xmx);
-            cmd.args([
-                format!("-Xms{xms}M"),
-                format!("-Xmx{xmx}M"),
-                "-XX:+UseG1GC".into(),
-                "-XX:MaxGCPauseMillis=32".into(),
-                "-XX:+ParallelRefProcEnabled".into(),
-                "-XX:+DisableExplicitGC".into(),
-            ])
+            cmd.args([format!("-Xms{xms}M"), format!("-Xmx{xmx}M")])
             .args(&game.jvm_args)
             .args(settings::split_args(&inst.jvm_flags))
             .args((inst.loader != "forge").then(|| format!("-Dfabric.modsFolder={}", mods_dir.display())))
             .arg(format!("-Djava.library.path={}", game.natives.display()))
             // Dopo i predefiniti, così gli argomenti utente hanno la precedenza.
-            .args(settings::split_args(&config.jvm_args))
+            .args(java8_args(&config.jvm_args))
             .args(overlay.iter().flat_map(|jar| overlay::args(jar, &game_dir, &jars)))
             .arg("-cp")
             .arg(&classpath)
@@ -199,8 +213,8 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, gui: bool) 
                 let _ = fs::write(&output_path, &text);
                 if status.is_some_and(|s| !s.success()) {
                     let found = deps::culprit(&mods_path, &text);
-                    let detail = found.as_ref().map(|f| f.1.clone()).unwrap_or_else(|| format!("{status:?}"));
-                    let cause = console::cause(if found.is_some() { &detail } else { &text });
+                    let detail = watch::reason(&text);
+                    let cause = console::cause(&detail);
                     diagnostic(&handle, &current, cause, &detail, found.as_ref().map(|f| f.0.as_str()), false);
                 }
                 if !post.trim().is_empty() {
@@ -243,6 +257,11 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, gui: bool) 
                     format!("{}: caricamento delle {} mod NON verificato", inst.loader, jars.len())
                 }
             };
+            let started = fs::read(&output).is_ok_and(|b| String::from_utf8_lossy(&b).contains("with Fabric Loader"));
+            if inst.loader != "forge" && !started {
+                let cause = ("Fabric Loader non ha confermato l'avvio.", "Controlla la Console");
+                diagnostic(app, &inst, cause, "riga \"with Fabric Loader\" assente dall'output", None, false);
+            }
             let state = if window { "Minecraft aperto" } else { "Processo attivo, finestra non ancora rilevata" };
             Ok(format!("{state} · {mods}"))
         }
@@ -251,6 +270,28 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, gui: bool) 
         .map(|message| with_warnings(&message))
         .inspect_err(|e| error("avvio", e))
         .map_err(|e| format!("Avvio non riuscito: {e}"))
+}
+
+/// Toglie gli argomenti che Java 8 non riconosce e che lo farebbero uscire subito.
+fn java8_args(line: &str) -> Vec<String> {
+    const BAD: [&str; 8] = [
+        "--add-opens", "--add-exports", "--add-modules", "--enable-native-access", "--illegal-native-access",
+        "-XX:+UseZGC", "-XX:+UseShenandoahGC", "-XX:+UseCompactObjectHeaders",
+    ];
+    let mut out = Vec::new();
+    let mut args = settings::split_args(line).into_iter();
+    while let Some(arg) = args.next() {
+        if BAD.iter().any(|b| arg == *b || arg.starts_with(&format!("{b}="))) {
+            warn("java", &format!("argomento ignorato perché non valido su Java 8: {arg}"));
+            // La forma con valore separato occupa due argomenti.
+            if ["--add-opens", "--add-exports", "--add-modules"].contains(&arg.as_str()) {
+                args.next();
+            }
+        } else {
+            out.push(arg);
+        }
+    }
+    out
 }
 
 fn with_warnings(message: &str) -> String {

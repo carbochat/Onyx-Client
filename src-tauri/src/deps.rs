@@ -122,6 +122,20 @@ fn newest_class(path: &Path) -> u32 {
         .unwrap_or(0)
 }
 
+/// Le mod Ornithe usano i nomi `net/minecraft/unmapped/`, che Legacy Fabric non ha.
+fn uses_ornithe_names(path: &Path) -> bool {
+    const MARK: &[u8] = b"net/minecraft/unmapped/";
+    let Some(mut zip) = fs::File::open(path).ok().and_then(|f| zip::ZipArchive::new(f).ok()) else { return false };
+    (0..zip.len()).any(|i| {
+        let Ok(mut entry) = zip.by_index(i) else { return false };
+        if !entry.name().ends_with(".class") && !entry.name().ends_with("refmap.json") {
+            return false;
+        }
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).is_ok() && bytes.windows(MARK.len()).any(|w| w == MARK)
+    })
+}
+
 /// Per le istanze Legacy Fabric e Forge: elenca i jar inadatti senza toccarli.
 pub fn incompatible(mods: &Path, java: u32, loader: &str) -> Vec<(String, String)> {
     scan(mods)
@@ -142,7 +156,7 @@ pub fn incompatible(mods: &Path, java: u32, loader: &str) -> Vec<(String, String
                 "altro loader: mod Fabric in un'istanza Forge".into()
             } else if loader == "legacy-fabric" && !has("fabric.mod.json") {
                 "altro loader: non è una mod Fabric".into()
-            } else if loader == "legacy-fabric" && ornithe {
+            } else if loader == "legacy-fabric" && (ornithe || uses_ornithe_names(&path)) {
                 "altro loader: mod Ornithe in un'istanza Legacy Fabric".into()
             } else {
                 return None;

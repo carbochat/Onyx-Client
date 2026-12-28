@@ -247,7 +247,12 @@ fn modrinth(project: &str, loaders: &str, mods: &Path, seen: &mut HashSet<String
 /// Mod base delle istanze Legacy Fabric (Java 8).
 fn legacy_mods(game: &Path, status: Status) {
     let marker = game.join("preset2.done");
-    if marker.exists() {
+    // API e Mod Menu devono esserci (anche disattivati): si ricontrollano a ogni avvio.
+    let present = |part: &str| {
+        fs::read_dir(game.join("mods"))
+            .is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().to_lowercase().replace('-', "").contains(part)))
+    };
+    if marker.exists() && present("legacyfabricapi") && present("modmenu") {
         return;
     }
     status("Scarico le mod Legacy Fabric…");
@@ -259,14 +264,16 @@ fn legacy_mods(game: &Path, status: Status) {
             ok = false;
         }
     }
-    if ok {
+    if ok && present("legacyfabricapi") {
         let _ = fs::write(marker, "");
+    } else {
+        warn("preset", "mod base Legacy Fabric non scaricate: riprovo al prossimo avvio");
     }
 }
 
 pub fn prepare(mc: &Path, onyx: &Path, game: &Path, loader: &str, status: Status) -> Res<Game> {
     let roots = [mc.to_path_buf(), onyx.to_path_buf()];
-    let natives = onyx.join("natives").join("1.8.9");
+    let natives = game.join("natives");
     let _ = fs::remove_dir_all(&natives);
     mkdir(&natives)?;
 
@@ -297,9 +304,14 @@ pub fn prepare(mc: &Path, onyx: &Path, game: &Path, loader: &str, status: Status
             library(lib, &roots, &mut seen, &mut classpath, &natives)?;
         }
     }
-    let needed = if loader == "forge" { "forge-" } else { "fabric-loader" };
-    if !classpath.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(needed))) {
-        return Err(format!("{needed} assente dal classpath: avvio annullato"));
+    let needed: &[&str] = if loader == "forge" { &["forge-", "launchwrapper"] } else { &["fabric-loader", "intermediary", "sponge-mixin", "asm"] };
+    for part in needed {
+        if !classpath.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(part))) {
+            return Err(format!("{part} assente dal classpath: avvio annullato"));
+        }
+    }
+    if cfg!(windows) && !["lwjgl64.dll", "OpenAL64.dll"].iter().all(|n| natives.join(n).is_file()) {
+        return Err(format!("Librerie native incomplete in {}", natives.display()));
     }
     classpath.push(jar);
 

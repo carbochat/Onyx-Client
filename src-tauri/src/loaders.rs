@@ -7,10 +7,10 @@ const FABRIC: &str = "https://meta.legacyfabric.net/v2/versions/loader/1.8.9";
 const FORGE: &str = "1.8.9-11.15.1.2318-1.8.9";
 
 fn valid_fabric(p: &Value) -> bool {
-    p["mainClass"].as_str().is_some_and(|c| c.contains("Knot"))
+    p["mainClass"].as_str() == Some("net.fabricmc.loader.impl.launch.knot.KnotClient")
         && p["libraries"].as_array().is_some_and(|l| {
             let has = |part: &str| l.iter().any(|x| x["name"].as_str().is_some_and(|n| n.contains(part)));
-            has("fabric-loader") && has("intermediary")
+            has("fabric-loader") && has("intermediary") && !has("ornithemc")
         })
 }
 

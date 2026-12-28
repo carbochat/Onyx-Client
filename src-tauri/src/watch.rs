@@ -40,12 +40,20 @@ pub fn loaded_mods(log_path: &Path) -> Option<(u32, String)> {
     None
 }
 
-/// Ultime righe utili dell'output, per mostrare la causa nella GUI.
-fn reason(text: &str) -> String {
+/// L'eccezione Java vera: descrizione del crash report, altrimenti l'ultima causa.
+pub fn reason(text: &str) -> String {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let cause = lines.iter().find(|l| l.contains("Exception") || l.contains("Error"));
-    let line = cause.or_else(|| lines.last()).copied().unwrap_or("nessun output");
-    line.chars().take(300).collect()
+    let java_error = |l: &&&str| (l.contains("Exception") || l.contains("Error:")) && !l.starts_with("at ");
+    let report = lines.iter().position(|l| l.starts_with("Description:")).map(|i| {
+        let exception = lines[i + 1..].iter().find(java_error).copied().unwrap_or("");
+        format!("{} {exception}", lines[i])
+    });
+    let found = report
+        .or_else(|| lines.iter().rev().find(|l| l.starts_with("Caused by:")).map(|l| l.to_string()))
+        .or_else(|| lines.iter().find(java_error).map(|l| l.to_string()))
+        .or_else(|| lines.last().map(|l| l.to_string()))
+        .unwrap_or_else(|| "nessun output".into());
+    found.chars().take(400).collect()
 }
 
 pub const CLEAN_EXIT: &str = "Minecraft si è chiuso normalmente (exit code 0) prima di mostrare la finestra";
@@ -138,6 +146,12 @@ mod tests {
         let path = std::env::temp_dir().join(format!("onyx-watch-{name}.log"));
         let ms = Duration::from_millis;
         run(Command::new("sh").args(["-c", script]), &path, ms(1500), ms(600), |_| {})
+    }
+
+    #[test]
+    fn real_exception() {
+        let crash = "x Exception early\n---- Minecraft Crash Report ----\nDescription: Ticking screen\n\njava.lang.IllegalAccessError: no\n\tat a.b";
+        assert_eq!(reason(crash), "Description: Ticking screen java.lang.IllegalAccessError: no");
     }
 
     #[test]
