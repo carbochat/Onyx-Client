@@ -108,14 +108,14 @@ fn unseal(hex: &str) -> Res<String> {
 /// Client ID: variabile di build, altrimenti quello salvato dalla GUI.
 fn client_id() -> Res<String> {
     let saved = || fs::read_to_string(onyx_dir().ok()?.join("client_id.txt")).ok();
-    option_env!("ONYX_MS_CLIENT_ID")
+    let id = option_env!("ONYX_MS_CLIENT_ID")
         .map(String::from)
         .filter(|s| !s.trim().is_empty())
         .or_else(saved)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        // La UI riconosce SETUP e mostra la configurazione guidata.
-       .or_else(|_| Ok("f7314163-83ce-4272-921d-ef5157ba3b21".to_string()))
+        .unwrap_or_else(|| "f7314163-83ce-4272-921d-ef5157ba3b21".to_string());
+    Ok(id)
 }
 
 pub fn save_client_id(id: &str) -> Res<()> {
