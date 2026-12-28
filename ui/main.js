@@ -190,6 +190,7 @@ async function play(forceOffline = false) {
       online: !forceOffline && online(),
       nickname: $("nick").value,
       ram: Number($("ram").value),
+      gui: $("gui").checked,
     }));
   } catch (e) {
     const text = String(e);
@@ -259,7 +260,7 @@ async function loadInstances() {
     ...list.map((i) => new Option(`${i.id} — ${i.nome}`, i.id, false, i.id === active)),
   );
   const current = list.find((i) => i.id === active);
-  $("stack").textContent = `Onyx • 1.8.9 • ${current.java_version === 25 ? "GraalVM" : "Java"} ${current.java_version}`;
+  $("stack").textContent = `Onyx • 1.8.9 • Java ${current.java_version}`;
   $("diagnostics").replaceChildren();
   $("diagnostics").hidden = true;
   $("netresult").textContent = "";
@@ -277,9 +278,7 @@ $("clone").addEventListener("click", () =>
   attempt(async () => {
     setBusy(true);
     try {
-      const choice = $("clone-java").value;
-      const forge = choice === "forge";
-      status(`Creata ${await invoke("clone_instance", { java: forge ? 8 : Number(choice), forge })}`);
+      status(`Creata ${await invoke("clone_instance", { forge: $("clone-java").value === "forge" })}`);
       await loadInstances();
     } finally {
       setBusy(false);
@@ -291,7 +290,7 @@ $("netcheck").addEventListener("click", () =>
     $("netcheck").disabled = true;
     $("netresult").textContent = "Controllo…";
     try {
-      $("netresult").textContent = await invoke("net_check", { host: $("server").value });
+      $("netresult").textContent = await invoke("net_check");
     } catch (e) {
       $("netresult").textContent = String(e);
     } finally {
@@ -301,3 +300,5 @@ $("netcheck").addEventListener("click", () =>
 );
 $("open").addEventListener("click", () => attempt(() => invoke("open_folder", { kind: tab })));
 attempt(loadInstances);
+$("gui").checked = localStorage.getItem("gui") !== "off";
+$("gui").addEventListener("change", () => localStorage.setItem("gui", $("gui").checked ? "on" : "off"));

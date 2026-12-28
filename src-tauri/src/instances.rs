@@ -1,5 +1,5 @@
 //! Istanze isolate in .onyx/instances/<id>. `dir()` è l'unico percorso attivo usato dal launcher.
-use crate::{deps, util::*};
+use crate::util::*;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -7,13 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const JAVA: [u32; 3] = [25, 17, 8];
 const SUBDIRS: [&str; 5] = ["mods", "config", "logs", "resourcepacks", "shaderpacks"];
-/// Cartelle e file di gioco che prima stavano direttamente in .onyx.
-const LEGACY: [&str; 13] = [
-    "mods", "config", "resourcepacks", "shaderpacks", "saves", "screenshots", "OneConfig", "oneconfig",
-    "options.txt", "servers.dat", "optionsof.txt", "preset.done", "autodisabled.txt",
-];
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Instance {
@@ -38,13 +32,7 @@ fn path_of(id: &str) -> Res<PathBuf> {
     Ok(root()?.join(id))
 }
 
-pub fn flags(java: u32) -> &'static str {
-    if java >= 25 {
-        "-Djava.net.preferIPv4Stack=true -Djava.net.preferIPv6Addresses=false -Dio.netty.tryReflectionSetAccessible=true"
-    } else {
-        "-Djava.net.preferIPv4Stack=true"
-    }
-}
+const FLAGS: &str = "-Djava.net.preferIPv4Stack=true";
 
 pub fn save(instance: &Instance) -> Res<()> {
     let dir = path_of(&instance.id)?;
@@ -61,27 +49,18 @@ fn load(id: &str) -> Res<Instance> {
     serde_json::from_value(v).map_err(|e| format!("instance.json non valido ({id}): {e}"))
 }
 
-fn default_loader(java: u32) -> &'static str {
-    if java == 8 { "legacy-fabric" } else { "ornithe" }
+fn label(loader: &str) -> String {
+    format!("1.8.9 {} · Java 8", if loader == "forge" { "Forge" } else { "Legacy Fabric" })
 }
 
-fn label(java: u32, loader: &str) -> String {
-    let loader = match loader {
-        "legacy-fabric" => "Legacy Fabric",
-        "forge" => "Forge",
-        _ => "Ornithe",
-    };
-    format!("1.8.9 {loader} · Java {java}")
-}
-
-fn create(id: &str, java: u32, loader: &str) -> Res<Instance> {
+fn create(id: &str, loader: &str) -> Res<Instance> {
     let instance = Instance {
         id: id.into(),
-        nome: label(java, loader),
+        nome: label(loader),
         loader: loader.into(),
-        java_version: java,
+        java_version: 8,
         java_path: String::new(),
-        jvm_flags: flags(java).into(),
+        jvm_flags: FLAGS.into(),
         created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
     };
     save(&instance)?;
@@ -95,59 +74,48 @@ fn set_active(id: &str) -> Res<()> {
 
 pub fn active() -> Res<Instance> {
     let saved = fs::read_to_string(onyx_dir()?.join("active_instance.txt")).unwrap_or_default();
-    load(saved.trim()).or_else(|_| load("java-25"))
+    load(saved.trim())
+        .ok()
+        .filter(|i| i.java_version == 8)
+        .map_or_else(|| load("java-8"), Ok)
 }
 
 pub fn dir() -> Res<PathBuf> {
     path_of(&active()?.id)
 }
 
-/// Crea i preset e sposta una sola volta i dati della vecchia cartella unica in java-25.
+/// Crea l'istanza Java 8 e vi porta mondi, server e opzioni delle versioni precedenti.
 pub fn setup() -> Res<()> {
     let onyx = onyx_dir()?;
-    let first = !root()?.join("java-25").join("instance.json").exists();
-    for java in JAVA {
-        let id = format!("java-{java}");
-        match load(&id) {
-            Err(_) => {
-                create(&id, java, default_loader(java))?;
-            }
-            // La 0.10 creava l'istanza Java 8 con Ornithe e senza mod.
-            Ok(mut i) if java == 8 && i.loader == "ornithe" => {
-                i.loader = "legacy-fabric".into();
-                i.nome = label(8, "legacy-fabric");
-                save(&i)?;
-            }
-            Ok(_) => {}
+    let target = path_of("java-8")?;
+    match load("java-8") {
+        Err(_) => {
+            create("java-8", "legacy-fabric")?;
         }
+        Ok(mut i) if i.loader == "ornithe" => {
+            i.loader = "legacy-fabric".into();
+            i.nome = label("legacy-fabric");
+            save(&i)?;
+        }
+        Ok(_) => {}
     }
-    if !first {
+    let marker = target.join("dati-importati");
+    if marker.exists() {
         return Ok(());
     }
-    let target = path_of("java-25")?;
-    for name in LEGACY {
-        let (from, to) = (onyx.join(name), target.join(name));
-        if !from.exists() {
-            continue;
-        }
-        // Rimuove solo la cartella vuota appena creata, mai dati.
-        let _ = fs::remove_dir(&to);
-        if !to.exists() {
-            if let Err(e) = unlock(|| fs::rename(&from, &to)) {
-                warn("istanze", &err("Impossibile spostare", &from, e));
+    // Copia, non sposta: i dati originali restano dove sono. Le mod Ornithe non vengono copiate.
+    for source in [path_of("java-25")?, onyx] {
+        for name in ["saves", "resourcepacks", "screenshots", "options.txt", "servers.dat"] {
+            let (from, to) = (source.join(name), target.join(name));
+            let empty = !to.exists() || fs::read_dir(&to).is_ok_and(|mut d| d.next().is_none());
+            if from.exists() && empty {
+                if let Err(e) = copy_tree(&from, &to) {
+                    warn("istanze", &e);
+                }
             }
         }
     }
-    for sub in SUBDIRS {
-        mkdir(&target.join(sub))?;
-    }
-    for entry in fs::read_dir(target.join("mods")).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.to_lowercase().contains("axolotl") && name.ends_with(".jar") {
-            deps::disable(&target.join("mods"), &name);
-        }
-    }
-    Ok(())
+    fs::write(&marker, "").map_err(|e| err("Impossibile salvare", &marker, e))
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Res<()> {
@@ -174,6 +142,8 @@ pub fn list_instances() -> Res<Overview> {
         .map_err(|e| e.to_string())?
         .flatten()
         .filter_map(|e| load(e.file_name().to_str()?).ok())
+        // Le vecchie istanze Java 17/25 restano su disco ma non sono più usabili.
+        .filter(|i| i.java_version == 8 && i.loader != "ornithe")
         .collect();
     list.sort_by_key(|i| (i.created_at, i.id.clone()));
     Ok(Overview { active: active()?.id, list })
@@ -185,29 +155,22 @@ pub fn select_instance(id: String) -> Res<()> {
     set_active(&id)
 }
 
-/// Nuova cartella separata: copia impostazioni e solo le mod compatibili con quella Java.
+/// Nuova cartella separata; le mod si copiano solo tra istanze con lo stesso loader.
 #[tauri::command]
-pub async fn clone_instance(java: u32, forge: bool) -> Res<String> {
-    if !JAVA.contains(&java) || (forge && java != 8) {
-        return Err("Versione Java non supportata".into());
-    }
+pub async fn clone_instance(forge: bool) -> Res<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let previous = active()?;
         let source = dir()?;
-        let loader = if forge { "forge" } else { default_loader(java) };
-        let prefix = if forge { "forge".to_string() } else { format!("java-{java}") };
+        let loader = if forge { "forge" } else { "legacy-fabric" };
+        let prefix = if forge { "forge" } else { "java-8" };
         let id = (2..).map(|n| format!("{prefix}-{n}")).find(|id| load(id).is_err()).ok_or("Troppe istanze")?;
-        let mut instance = create(&id, java, loader)?;
-        instance.nome = format!("{} (nuova)", label(java, loader));
-        save(&instance)?;
+        create(&id, loader)?;
         let target = path_of(&id)?;
-        for name in ["config", "resourcepacks", "shaderpacks", "options.txt", "servers.dat"] {
+        for name in ["config", "resourcepacks", "options.txt", "servers.dat"] {
             copy_tree(&source.join(name), &target.join(name))?;
         }
-        // Le mod si copiano solo tra istanze con lo stesso loader.
-        let files = if previous.loader == loader { deps::compatible(&source.join("mods"), java) } else { Vec::new() };
-        for file in files {
-            copy_tree(&source.join("mods").join(&file), &target.join("mods").join(&file))?;
+        if previous.loader == loader {
+            copy_tree(&source.join("mods"), &target.join("mods"))?;
         }
         set_active(&id)?;
         Ok(id)

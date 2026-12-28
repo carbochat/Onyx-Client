@@ -37,7 +37,7 @@ fn line_cause(line: &str) -> Option<Cause> {
     } else if has(&["altro loader"]) {
         ("La mod è per un altro loader.", "Rimuovila o disattivala")
     } else if has(&["richiede Java", "UnsupportedClassVersionError"]) {
-        ("La mod richiede un'altra versione di Java.", "Usa l'istanza Java 25 o disattivala")
+        ("La mod richiede un'altra versione di Java.", "Rimuovila: serve una versione per Java 8")
     } else if has(&["dipendenza mancante", "requires"]) {
         ("Manca una mod necessaria.", "Installa la dipendenza indicata")
     } else if line.contains("ixin") && has(&["rror", "xception", "failed"]) {

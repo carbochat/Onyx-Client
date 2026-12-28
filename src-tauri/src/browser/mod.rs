@@ -18,24 +18,13 @@ pub struct Project {
     pub description: String,
     pub author: String,
     pub downloads: u64,
-    /// La mod non dichiara il loader dell'istanza.
-    pub check_loader: bool,
-}
-
-#[derive(Serialize)]
-pub struct Fallback {
-    pub version_id: String,
-    pub number: String,
-    pub game_versions: Vec<String>,
-    pub loaders: Vec<String>,
+    pub icon: String,
 }
 
 #[derive(Serialize, Default)]
 pub struct InstallResult {
     pub installed: Vec<String>,
     pub missing: Vec<String>,
-    pub requires_force: bool,
-    pub fallback_version: Option<Fallback>,
 }
 
 pub struct Target {
@@ -46,9 +35,8 @@ pub struct Target {
 
 fn target() -> Res<Target> {
     let loaders: &[&str] = match crate::instances::active()?.loader.as_str() {
-        "legacy-fabric" => &["legacy-fabric", "fabric"],
         "forge" => &["forge"],
-        _ => &["ornithe"],
+        _ => &["legacy-fabric", "fabric"],
     };
     let mods = crate::instances::dir()?.join("mods");
     mkdir(&mods)?;
@@ -73,15 +61,6 @@ pub async fn install_mod(provider: Provider, id: String) -> Res<InstallResult> {
     let target = target()?;
     let result = match provider {
         Provider::Modrinth => modrinth::install(&target, id).await,
-    };
-    report(&target, result)
-}
-
-#[tauri::command]
-pub async fn force_install_mod(provider: Provider, id: String, version_id: String) -> Res<InstallResult> {
-    let target = target()?;
-    let result = match provider {
-        Provider::Modrinth => modrinth::force(&target, id, version_id).await,
     };
     report(&target, result)
 }

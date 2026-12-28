@@ -35,7 +35,6 @@ struct Jar {
     needs: Vec<String>,
     java: u32,
     id: String,
-    version: Vec<u64>,
 }
 
 /// Java richiesto: `depends.java` e versione di classe degli entrypoint.
@@ -83,24 +82,11 @@ fn scan(mods: &Path) -> Vec<Jar> {
                 warn("mod", &format!("{file}: nessun fabric.mod.json valido, il loader la ignora"));
             }
             let id = meta["id"].as_str().unwrap_or_default().to_string();
-            let version = meta["version"]
-                .as_str()
-                .unwrap_or_default()
-                .split(|c: char| !c.is_ascii_digit())
-                .filter_map(|p| p.parse().ok())
-                .collect();
-            Some(Jar { file, ids, needs: needs.unwrap_or_default(), java, id, version })
+            Some(Jar { file, ids, needs: needs.unwrap_or_default(), java, id })
         })
         .collect()
 }
 
-pub fn disable(mods: &Path, file: &str) -> bool {
-    let off = mods.join(format!("{file}.disabled"));
-    let _ = fs::remove_file(&off);
-    unlock(|| fs::rename(mods.join(file), &off))
-        .inspect_err(|e| error("isolamento", &format!("impossibile disattivare {file}: {e}")))
-        .is_ok()
-}
 
 /// Id richiesti e non presenti tra le mod attive.
 pub fn missing(mods: &Path) -> Vec<String> {
@@ -114,50 +100,6 @@ pub fn missing(mods: &Path) -> Vec<String> {
     out.sort();
     out.dedup();
     out
-}
-
-/// Controllo prima dell'avvio. Restituisce (file, motivo) delle mod disattivate.
-pub fn preflight(mods: &Path, java: u32, record: &Path) -> Vec<(String, String)> {
-    // Ripristina ciò che le versioni fino alla 0.5 avevano disattivato senza avvisare.
-    for name in fs::read_to_string(record).unwrap_or_default().lines() {
-        let off = mods.join(format!("{name}.disabled"));
-        if off.exists() && !mods.join(name).exists() {
-            let _ = fs::rename(off, mods.join(name));
-        }
-    }
-    let _ = fs::remove_file(record);
-    let mut jars = scan(mods);
-    let mut out = Vec::new();
-    // Stessa mod due volte (es. ornithe-standard-libraries): resta la versione più alta.
-    jars.sort_by(|a, b| a.id.cmp(&b.id).then(b.version.cmp(&a.version)));
-    let mut i = 1;
-    while i < jars.len() {
-        if !jars[i].id.is_empty() && jars[i].id == jars[i - 1].id {
-            let extra = jars.remove(i);
-            if disable(mods, &extra.file) {
-                out.push((extra.file, format!("duplicato di {}", jars[i - 1].file)));
-            }
-        } else {
-            i += 1;
-        }
-    }
-    loop {
-        let problem = jars.iter().enumerate().find_map(|(i, jar)| {
-            if jar.java > java {
-                return Some((i, format!("richiede Java {} (in uso Java {java})", jar.java)));
-            }
-            let missing = jar
-                .needs
-                .iter()
-                .find(|n| !BUILTIN.contains(&n.as_str()) && !jars.iter().any(|j| j.ids.contains(*n)))?;
-            Some((i, format!("dipendenza mancante: {missing}")))
-        });
-        let Some((i, reason)) = problem else { return out };
-        let jar = jars.remove(i);
-        if disable(mods, &jar.file) {
-            out.push((jar.file, reason));
-        }
-    }
 }
 
 /// Classi compilate per una Java più recente (campione escluso META-INF).
@@ -210,11 +152,6 @@ pub fn incompatible(mods: &Path, java: u32, loader: &str) -> Vec<(String, String
         .collect()
 }
 
-/// Mod utilizzabili con la versione di Java indicata.
-pub fn compatible(mods: &Path, java: u32) -> Vec<String> {
-    scan(mods).into_iter().filter(|j| j.java <= java).map(|j| j.file).collect()
-}
-
 /// Mod note che modificano la rete di Minecraft.
 pub fn network_mods(mods: &Path) -> Vec<String> {
     scan(mods)
@@ -261,30 +198,29 @@ pub fn culprit(mods: &Path, output: &str) -> Option<(String, String)> {
     None
 }
 
+/// (file, id) delle mod attive con un fabric.mod.json.
+pub fn ids(mods: &Path) -> Vec<(String, String)> {
+    scan(mods).into_iter().filter(|j| !j.id.is_empty()).map(|j| (j.file, j.id)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
 
     #[test]
-    fn isolates() {
-        let dir = std::env::temp_dir().join("onyx-isolate");
+    fn java8_rejects_without_touching() {
+        let dir = std::env::temp_dir().join("onyx-incompatible");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        for (name, json) in [
-            ("a.jar", r#"{"id":"a","depends":{"x":"*"}}"#),
-            ("b.jar", r#"{"id":"b","depends":{"a":"*"}}"#),
-            ("c.jar", r#"{"id":"c"}"#),
-            ("d+1.jar", r#"{"id":"d","depends":{"java":">=21"}}"#),
-        ] {
+        for (name, json) in [("a.jar", r#"{"id":"a","depends":{"java":">=21"}}"#), ("b.jar", r#"{"id":"b"}"#)] {
             let mut z = zip::ZipWriter::new(std::fs::File::create(dir.join(name)).unwrap());
             z.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
             z.write_all(json.as_bytes()).unwrap();
             z.finish().unwrap();
         }
-        assert_eq!(super::preflight(&dir, 8, &dir.join("record.txt")).len(), 3);
-        assert!(dir.join("d+1.jar.disabled").exists() && dir.join("c.jar").exists());
-        let log = "[ERROR]: Mixin apply failed x.mixins.json from mod c -> Foo";
-        assert_eq!(super::culprit(&dir, log).unwrap().0, "c.jar");
-        assert!(super::culprit(&dir, "Loading 3 mods from mod c").is_none());
+        let bad = super::incompatible(&dir, 8, "legacy-fabric");
+        assert_eq!((bad.len(), bad[0].0.as_str()), (1, "a.jar"));
+        assert!(dir.join("a.jar").exists());
+        assert_eq!(super::ids(&dir).len(), 2);
     }
 }

@@ -46,44 +46,37 @@ async function search() {
   $("results").replaceChildren(row("…", ""));
   const found = await invoke("search_mods", { provider: "modrinth", query: $("query").value });
   if (id !== searchId) return;
-  // Prima le mod che dichiarano il loader attivo.
-  found.sort((a, b) => a.check_loader - b.check_loader);
   $("results").replaceChildren(
+    ...(found.length ? [] : [row("Nessuna mod compatibile con questa istanza", "")]),
     ...found.map((mod) => {
-      const li = row(`${mod.title} · ${mod.author}${mod.check_loader ? " · ⚠ Verifica loader" : ""}`, `${mod.description} (${mod.downloads.toLocaleString()} download)`);
+      const li = row(`${mod.title} · ${mod.author}`, `${mod.description} (${mod.downloads.toLocaleString()} download)`);
+      const logo = document.createElement(mod.icon ? "img" : "span");
+      logo.className = "icon";
+      if (mod.icon) {
+        logo.src = mod.icon;
+        logo.alt = "";
+        logo.loading = "lazy";
+      } else {
+        logo.style.flex = "0 0 44px";
+      }
+      li.prepend(logo);
       const button = document.createElement("button");
       button.textContent = tr("install");
-      // Esegue l'installazione e aggiorna subito la lista mod.
-      const run = (control, command, extra) =>
+      button.onclick = () =>
         attempt(async () => {
-          control.disabled = true;
+          button.disabled = true;
           try {
-            const result = await invoke(command, { provider: "modrinth", id: mod.id, ...extra });
-            if (result.requires_force) {
-              offer(result.fallback_version);
-              return;
-            }
+            const result = await invoke("install_mod", { provider: "modrinth", id: mod.id });
             const missing = result.missing.length ? ` · mancanti: ${result.missing.join(", ")}` : "";
-            status(`${mod.title}: ${result.installed.join(", ") || "✓"}${missing}`);
-            control.textContent = "✓";
+            status(`${mod.title}: ${result.installed.join(", ") || "già installata"}${missing}`);
+            button.textContent = "✓";
             await showInstalled();
             await refresh();
           } catch (e) {
-            control.disabled = false;
+            button.disabled = false;
             throw e;
           }
         });
-      const offer = (version) => {
-        const force = document.createElement("button");
-        const latest = version.game_versions.includes("1.8.9");
-        // Se non esiste nessuna build 1.8.9 lo dice sul pulsante.
-        force.textContent = latest ? tr("force") : `${tr("force").replace("1.8.9", version.game_versions.at(-1) ?? "?")}`;
-        force.title = `${version.number} · ${version.loaders.join(", ")}`;
-        force.onclick = () => run(force, "force_install_mod", { versionId: version.version_id });
-        status(`${mod.title}: ⚠ ${version.loaders.join(", ")} ${version.number}`);
-        button.replaceWith(force);
-      };
-      button.onclick = () => run(button, "install_mod", {});
       li.append(button);
       return li;
     }),

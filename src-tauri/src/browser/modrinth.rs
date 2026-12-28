@@ -1,4 +1,4 @@
-use super::{Fallback, InstallResult, Project, Target};
+use super::{InstallResult, Project, Target};
 use crate::util::*;
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::OnceLock, time::Duration};
@@ -29,41 +29,30 @@ fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
-fn project(target: &Target, h: &Value, id: &str) -> Project {
-    // La ricerca mette i loader in `categories`, la scheda progetto in `loaders`.
-    let native = has(&h["categories"], target.loaders) || has(&h["loaders"], target.loaders);
+fn project(h: &Value, id: &str) -> Project {
     Project {
         id: text(&h[id]),
         title: text(&h["title"]),
         description: text(&h["description"]),
         author: text(&h["author"]),
         downloads: h["downloads"].as_u64().unwrap_or(0),
-        check_loader: !native,
+        icon: text(&h["icon_url"]),
     }
 }
 
 pub async fn search(target: &Target, query: &str) -> Res<Vec<Project>> {
     let loaders: Vec<String> = target.loaders.iter().map(|l| format!("categories:{l}")).collect();
-    let base = json!([["project_type:mod"], [format!("versions:{}", target.game_version)]]);
-    let mut strict = base.clone();
-    if let Some(a) = strict.as_array_mut() {
-        a.push(json!(loaders));
-    }
-    let mut results = Vec::new();
-    // Secondo giro senza filtro loader solo se il primo è vuoto.
-    for facets in [strict, base] {
-        let found = get("/search", &[("query", query.into()), ("facets", facets.to_string()), ("limit", "30".into())]).await?;
-        results = found["hits"].as_array().into_iter().flatten().map(|h| project(target, h, "project_id")).collect();
-        if !results.is_empty() {
-            break;
-        }
-    }
-    // Ricerca diretta per id o slug (es. Ha28R6CL).
+    // Solo mod del loader dell'istanza per 1.8.9, senza ripieghi.
+    let facets = json!([["project_type:mod"], [format!("versions:{}", target.game_version)], loaders]);
+    let found = get("/search", &[("query", query.into()), ("facets", facets.to_string()), ("limit", "30".into())]).await?;
+    let mut results: Vec<Project> = found["hits"].as_array().into_iter().flatten().map(|h| project(h, "project_id")).collect();
+    // Ricerca diretta per id o slug, con gli stessi requisiti.
     if let Ok(id) = safe(query.trim()) {
         let found = get("/projects", &[("ids", json!([id]).to_string())]).await.unwrap_or_default();
-        if let Some(found) = found.get(0).filter(|f| has(&f["game_versions"], &[target.game_version])) {
-            let exact = project(target, found, "id");
-            results.retain(|p: &Project| p.id != exact.id);
+        let exact = found.get(0).filter(|f| has(&f["game_versions"], &[target.game_version]) && has(&f["loaders"], target.loaders));
+        if let Some(found) = exact {
+            let exact = project(found, "id");
+            results.retain(|p| p.id != exact.id);
             results.insert(0, exact);
         }
     }
@@ -82,24 +71,6 @@ async fn compatible(target: &Target, project: &str) -> Res<Option<Value>> {
     let game = ("game_versions", json!([target.game_version]).to_string());
     let list = get(&path, &[("loaders", json!(target.loaders).to_string()), game]).await?;
     Ok(list.get(0).cloned())
-}
-
-/// Ignorando il loader: ultima per 1.8.9, altrimenti ultima in assoluto.
-async fn fallback(target: &Target, project: &str) -> Res<Fallback> {
-    let list = get(&format!("/project/{}/version", safe(project)?), &[]).await?;
-    let all = list.as_array().ok_or("Risposta Modrinth non valida")?;
-    let v = all
-        .iter()
-        .find(|v| has(&v["game_versions"], &[target.game_version]))
-        .or_else(|| all.first())
-        .ok_or_else(|| format!("{project}: nessuna versione pubblicata"))?;
-    let list_of = |k: &str| v[k].as_array().into_iter().flatten().map(text).collect();
-    Ok(Fallback {
-        version_id: text(&v["id"]),
-        number: text(&v["version_number"]),
-        game_versions: list_of("game_versions"),
-        loaders: list_of("loaders"),
-    })
 }
 
 /// Scarica il .jar primario. `None` se era già presente e attivo.
@@ -185,26 +156,20 @@ async fn install_version(target: &Target, main: Value) -> Res<InstallResult> {
 }
 
 pub async fn install(target: &Target, id: String) -> Res<InstallResult> {
-    match compatible(target, &id).await? {
-        Some(version) => install_version(target, version).await,
-        None => {
-            let fallback = fallback(target, &id).await?;
-            warn("browser", &format!("{id}: nessuna versione Fabric/Ornithe 1.8.9, richiesta forzatura"));
-            Ok(InstallResult { requires_force: true, fallback_version: Some(fallback), ..Default::default() })
+    let version = compatible(target, &id).await?.ok_or_else(|| format!("Nessuna versione 1.8.9 compatibile per {id}"))?;
+    let result = install_version(target, version).await?;
+    // La versione di Java si conosce solo dal file: se non va bene viene tolto subito.
+    let loader = if target.loaders.contains(&"forge") { "forge" } else { "legacy-fabric" };
+    let bad: Vec<(String, String)> = crate::deps::incompatible(&target.mods, 8, loader)
+        .into_iter()
+        .filter(|(file, _)| result.installed.contains(file))
+        .collect();
+    if let Some((file, reason)) = bad.first() {
+        let message = format!("{file}: {reason}. Non installata");
+        for name in &result.installed {
+            let _ = std::fs::remove_file(target.mods.join(name));
         }
+        return Err(message);
     }
-}
-
-pub async fn force(target: &Target, id: String, version_id: String) -> Res<InstallResult> {
-    let version = get(&format!("/version/{}", safe(&version_id)?), &[]).await?;
-    warn(
-        "browser",
-        &format!(
-            "INSTALLAZIONE FORZATA di {id} versione {} (loader {}, Minecraft {}): potrebbe non caricarsi o causare crash",
-            text(&version["version_number"]),
-            version["loaders"],
-            version["game_versions"]
-        ),
-    );
-    install_version(target, version).await
+    Ok(result)
 }

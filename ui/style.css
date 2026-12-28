@@ -62,3 +62,5 @@ body.drag #files-view{border:1px dashed var(--accent)}
 select.field{max-width:100%}
 .row .field{flex:1;min-width:0}
 #netresult{color:var(--muted);overflow-wrap:anywhere;user-select:text}
+.icon{width:44px;height:44px;border-radius:8px;object-fit:cover;background:var(--line);flex-shrink:0}
+label.check{justify-content:flex-start;gap:8px}

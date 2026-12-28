@@ -16,3 +16,6 @@ Installer: `src-tauri\target\release\bundle\nsis\`.
 
 ## Moduli in gioco (Right Shift)
 Non c’è una mod da compilare: il launcher scarica al primo avvio mod pubblicate (versioni e hash in `src-tauri/src/preset.rs`).
+
+## Click GUI (Right Shift)
+Agente Java in `overlay/`, già compilato in `src-tauri/assets/onyx-overlay.jar`. Per ricompilarlo: `overlay/build.sh`.

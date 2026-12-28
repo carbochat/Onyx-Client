@@ -1,4 +1,4 @@
-use crate::{loaders, preset, util::*};
+use crate::{loaders, util::*};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -9,8 +9,6 @@ use std::{
 };
 
 const MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-const ORNITHE: &str = "https://meta.ornithemc.net/v3/versions/gen2";
-const ORNITHE_LOADER: &str = "0.20.1";
 const RESOURCES: &str = "https://resources.download.minecraft.net";
 const OS: &str = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "osx" } else { "linux" };
 
@@ -210,35 +208,6 @@ fn assets(meta: &Value, mc: &Path, onyx: &Path, status: Status) -> Res<PathBuf> 
     Ok(target.clone())
 }
 
-fn cached(path: &Path, url: &str, valid: impl Fn(&Value) -> bool) -> Res<Value> {
-    if let Ok(v) = read_json(path) {
-        if valid(&v) {
-            return Ok(v);
-        }
-    }
-    let v = get_json(url)?;
-    if !valid(&v) {
-        return Err(format!("Profilo non valido: {url}"));
-    }
-    if let Some(dir) = path.parent() {
-        mkdir(dir)?;
-    }
-    fs::write(path, v.to_string()).map_err(|e| err("Impossibile scrivere", path, e))?;
-    Ok(v)
-}
-
-/// Profilo Ornithe + aggiornamenti librerie (LWJGL, log4j).
-fn ornithe_profile(onyx: &Path) -> Res<(Value, Value)> {
-    let dir = onyx.join("versions").join("ornithe-1.8.9");
-    let profile = cached(
-        &dir.join("profile.json"),
-        &format!("{ORNITHE}/fabric-loader/1.8.9/{ORNITHE_LOADER}/profile/json"),
-        |v| v["mainClass"].is_string() && v["libraries"].is_array(),
-    )?;
-    let upgrades = cached(&dir.join("libraries.json"), &format!("{ORNITHE}/libraries/1.8.9"), Value::is_array)?;
-    Ok((profile, serde_json::json!({ "libraries": upgrades })))
-}
-
 /// Scarica un progetto Modrinth e le dipendenze richieste. Ok anche se non esiste.
 fn modrinth(project: &str, loaders: &str, mods: &Path, seen: &mut HashSet<String>) -> Res<()> {
     if project.to_lowercase().contains("axolotl") {
@@ -275,83 +244,16 @@ fn modrinth(project: &str, loaders: &str, mods: &Path, seen: &mut HashSet<String
     Ok(())
 }
 
-/// Preset Ornithe: ogni errore viene saltato e ritentato al prossimo avvio.
-fn preset_mods(game: &Path, status: Status) {
-    let marker = game.join("preset.done");
-    let mut done: HashSet<String> =
-        fs::read_to_string(&marker).unwrap_or_default().lines().map(String::from).collect();
-    let mods = game.join("mods");
-    let mut seen: HashSet<String> = preset::PRESET.iter().map(|m| m.id.to_string()).collect();
-    seen.extend(preset::EXCLUDED.map(String::from));
-    for (i, m) in preset::PRESET.iter().enumerate() {
-        let broken = join(&mods, m.file).is_ok_and(|p| p.exists() && !intact(&p));
-        if done.contains(m.id) && !broken {
-            continue;
-        }
-        status(&format!("Preset mod {}/{}: {}", i + 1, preset::PRESET.len(), m.file));
-        let Ok(dest) = join(&mods, m.file) else { continue };
-        if dest.exists() && !intact(&dest) {
-            let _ = fs::remove_file(&dest);
-        }
-        let present = dest.exists() || mods.join(format!("{}.disabled", m.file)).exists();
-        if !present {
-            if let Err(e) = download(m.url, &dest, Some(m.hash)) {
-                warn("preset", &e);
-                continue;
-            }
-        }
-        let mut ok = true;
-        if !m.version.is_empty() {
-            match get_json(&format!("https://api.modrinth.com/v2/version/{}", m.version)) {
-                Ok(v) => {
-                    for dep in v["dependencies"].as_array().into_iter().flatten() {
-                        if let (true, Some(id)) = (dep["dependency_type"] == "required", dep["project_id"].as_str()) {
-                            if let Err(e) = modrinth(id, r#"["ornithe"]"#, &mods, &mut seen) {
-                                warn("preset", &format!("dipendenza {id}: {e}"));
-                                ok = false;
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    warn("preset", &e);
-                    ok = false;
-                }
-            }
-        }
-        if ok {
-            done.insert(m.id.into());
-        }
-    }
-    if !done.contains("modmenu-ornithe") {
-        status("Preset mod: Mod Menu");
-        match modrinth("modmenu-ornithe", r#"["ornithe"]"#, &mods, &mut seen) {
-            Ok(()) => {
-                let installed = fs::read_dir(&mods).is_ok_and(|d| {
-                    d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("modmenu"))
-                });
-                if installed {
-                    done.insert("modmenu-ornithe".into());
-                } else {
-                    warn("preset", "Mod Menu non trovata su Modrinth");
-                }
-            }
-            Err(e) => warn("preset", &format!("Mod Menu: {e}")),
-        }
-    }
-    let _ = fs::write(marker, done.into_iter().collect::<Vec<_>>().join("\n"));
-}
-
 /// Mod base delle istanze Legacy Fabric (Java 8).
 fn legacy_mods(game: &Path, status: Status) {
-    let marker = game.join("preset.done");
+    let marker = game.join("preset2.done");
     if marker.exists() {
         return;
     }
     status("Scarico le mod Legacy Fabric…");
     let mut seen = HashSet::new();
     let mut ok = true;
-    for slug in ["legacy-fabric-api", "phosphor-legacy", "legacyvanillafix"] {
+    for slug in ["legacy-fabric-api", "legacy-mod-menu", "phosphor-legacy", "legacyvanillafix"] {
         if let Err(e) = modrinth(slug, r#"["legacy-fabric","fabric"]"#, &game.join("mods"), &mut seen) {
             warn("preset", &format!("{slug}: {e}"));
             ok = false;
@@ -362,7 +264,7 @@ fn legacy_mods(game: &Path, status: Status) {
     }
 }
 
-pub fn prepare(mc: &Path, onyx: &Path, game: &Path, loader: &str, java: u32, status: Status) -> Res<Game> {
+pub fn prepare(mc: &Path, onyx: &Path, game: &Path, loader: &str, status: Status) -> Res<Game> {
     let roots = [mc.to_path_buf(), onyx.to_path_buf()];
     let natives = onyx.join("natives").join("1.8.9");
     let _ = fs::remove_dir_all(&natives);
@@ -382,17 +284,15 @@ pub fn prepare(mc: &Path, onyx: &Path, game: &Path, loader: &str, java: u32, sta
 
     status(&format!("Configuro {loader}…"));
     // Nessun ripiego su vanilla: senza loader l'avvio si ferma con l'errore reale.
-    let empty = serde_json::json!({ "libraries": [] });
-    let (fabric, upgrades) = match loader {
-        "legacy-fabric" => loaders::legacy_fabric(onyx).map(|p| (p, empty)),
-        "forge" => loaders::forge(onyx).map(|p| (p, empty)),
-        _ => ornithe_profile(onyx),
+    let fabric = match loader {
+        "forge" => loaders::forge(onyx),
+        _ => loaders::legacy_fabric(onyx),
     }
     .map_err(|e| format!("Loader {loader} non disponibile: {e}"))?;
     status("Controllo librerie…");
     let mut seen = HashSet::new();
     let mut classpath = Vec::new();
-    for profile in [&fabric, &upgrades, &meta] {
+    for profile in [&fabric, &meta] {
         for lib in profile["libraries"].as_array().ok_or("Profilo senza librerie")? {
             library(lib, &roots, &mut seen, &mut classpath, &natives)?;
         }
@@ -404,11 +304,8 @@ pub fn prepare(mc: &Path, onyx: &Path, game: &Path, loader: &str, java: u32, sta
     classpath.push(jar);
 
     let assets = assets(&meta, mc, onyx, status)?;
-    match (loader, java) {
-        ("legacy-fabric", _) => legacy_mods(game, status),
-        // Il preset Ornithe contiene mod Java 25.
-        ("ornithe", 25) => preset_mods(game, status),
-        _ => {}
+    if loader != "forge" {
+        legacy_mods(game, status);
     }
 
     let strings = |v: &Value| -> Vec<String> {

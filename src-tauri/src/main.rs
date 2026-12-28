@@ -10,8 +10,8 @@ mod install;
 mod instances;
 mod loaders;
 mod netcheck;
+mod overlay;
 mod java;
-mod preset;
 mod util;
 mod watch;
 
@@ -39,7 +39,7 @@ fn diagnostic(app: &AppHandle, inst: &instances::Instance, (cause, action): (&st
     );
 }
 
-fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<String> {
+fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, gui: bool) -> Res<String> {
     let status = |s: &str| {
         let _ = app.emit("status", s);
     };
@@ -88,50 +88,35 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
         status(message);
         let _ = app.emit("progress", percent);
     };
-    const RETRIES: u32 = 3;
     let mut attempt = || -> Res<String> {
-        let major = inst.java_version;
-        let java = java::ensure(major, &onyx, &mc, &progress)?;
+        let java = java::ensure(&onyx, &mc, &progress)?;
         let _ = app.emit("progress", None::<u32>);
         inst.java_path = java.to_string_lossy().into_owned();
         instances::save(&inst)?;
-        let game = install::prepare(&mc, &onyx, &game_dir, &inst.loader, major, &status)?;
-        let classpath = env::join_paths(&game.classpath).map_err(|e| format!("Classpath non valido: {e}"))?;
+        let game = install::prepare(&mc, &onyx, &game_dir, &inst.loader, &status)?;
+        let overlay = if gui { Some(overlay::install(&onyx)?) } else { None };
+        let classpath = env::join_paths(game.classpath.iter().chain(overlay.iter())).map_err(|e| format!("Classpath non valido: {e}"))?;
         let mods_dir = game_dir.join("mods");
-        let ornithe = inst.loader == "ornithe";
-        // Java 8: le mod inadatte vengono elencate, decide l'utente.
-        if !ornithe {
-            let bad = deps::incompatible(&mods_dir, major, &inst.loader);
-            if !bad.is_empty() {
-                for (file, reason) in &bad {
-                    diagnostic(app, &inst, console::cause(reason), reason, Some(file), false);
-                }
-                let names: Vec<&str> = bad.iter().map(|b| b.0.as_str()).collect();
-                return Err(format!("Rimuovi o disattiva queste mod incompatibili: {}", names.join(", ")));
+        // Le mod inadatte a Java 8 o di un altro loader vengono elencate: decide l'utente.
+        let bad = deps::incompatible(&mods_dir, 8, &inst.loader);
+        if !bad.is_empty() {
+            for (file, reason) in &bad {
+                diagnostic(app, &inst, console::cause(reason), reason, Some(file), false);
             }
+            let names: Vec<&str> = bad.iter().map(|b| b.0.as_str()).collect();
+            return Err(format!("Rimuovi o disattiva queste mod incompatibili: {}", names.join(", ")));
         }
         // Ripara le dipendenze mancanti prima di disattivare qualcosa.
         for id in deps::missing(&mods_dir) {
-            let slug = match id.as_str() {
-                "oneconfigv1" => "oneconfig",
-                s if s.starts_with("osl") => "osl",
-                s => s,
-            };
+            let slug = id.as_str();
             status(&format!("Riparo la dipendenza {slug}…"));
             if let Err(e) = tauri::async_runtime::block_on(browser::repair(slug)) {
                 warn("riparazione", &format!("{slug}: {e}"));
             }
         }
-        let record = game_dir.join("autodisabled.txt");
-        let mut removed = 0;
-        for retry in 0..=RETRIES {
-            status("Controllo le mod…");
-            for (file, reason) in if ornithe { deps::preflight(&mods_dir, major, &record) } else { Vec::new() } {
-                diagnostic(app, &inst, console::cause(&reason), &reason, Some(&file), true);
-                removed += 1;
-            }
+        {
             let jars: Vec<String> = files::list(Kind::Mods)?.into_iter().filter(|m| m.enabled).map(|m| m.name).collect();
-            log("avvio", &format!("istanza={} Java {major} mainClass={}", inst.id, game.main_class));
+            log("avvio", &format!("istanza={} Java 8 mainClass={} overlay={}", inst.id, game.main_class, overlay.is_some()));
             log("mod", &format!("cartella={} attive={}: {}", mods_dir.display(), jars.len(), jars.join(", ")));
             let wrapper = settings::split_args(&config.wrapper);
             let mut cmd = match wrapper.split_first() {
@@ -156,11 +141,11 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
             ])
             .args(&game.jvm_args)
             .args(settings::split_args(&inst.jvm_flags))
-            .args((major >= 17).then_some("--enable-native-access=ALL-UNNAMED"))
             .args((inst.loader != "forge").then(|| format!("-Dfabric.modsFolder={}", mods_dir.display())))
             .arg(format!("-Djava.library.path={}", game.natives.display()))
             // Dopo i predefiniti, così gli argomenti utente hanno la precedenza.
             .args(settings::split_args(&config.jvm_args))
+            .args(overlay.iter().flat_map(|jar| overlay::args(jar, &game_dir, &jars)))
             .arg("-cp")
             .arg(&classpath)
             .arg(&game.main_class)
@@ -230,35 +215,37 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32) -> Res<Stri
                 Err(e) => {
                     let text = fs::read(&output).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
                     let _ = fs::write(&output, console::redact(&text));
-                    match deps::culprit(&mods_dir, &text) {
-                        Some((file, line)) if ornithe && retry < RETRIES && deps::disable(&mods_dir, &file) => {
-                            diagnostic(app, &inst, console::cause(&line), &line, Some(&file), true);
-                            removed += 1;
-                            status(&format!("Riavvio senza {file} ({}/{RETRIES})…", retry + 1));
-                            continue;
-                        }
-                        found => {
-                            diagnostic(app, &inst, console::cause(&text), &e, found.as_ref().map(|f| f.0.as_str()), false);
-                            return Err(e);
-                        }
-                    }
+                    let found = deps::culprit(&mods_dir, &text);
+                    diagnostic(app, &inst, console::cause(&text), &e, found.as_ref().map(|f| f.0.as_str()), false);
+                    return Err(e);
                 }
             };
+            // Verifica che ogni mod attiva compaia nell'elenco stampato dal loader.
             let mods = match watch::loaded_mods(&output) {
                 Some((n, list)) => {
                     log("mod", &format!("il loader ha caricato {n} mod: {list}"));
-                    format!("{}, {n} mod", inst.loader)
+                    let words: Vec<&str> = list.split_whitespace().collect();
+                    let absent: Vec<String> =
+                        deps::ids(&mods_dir).into_iter().filter(|(_, id)| !words.contains(&id.as_str())).map(|m| m.0).collect();
+                    for file in &absent {
+                        let cause = ("Il loader non l'ha caricata.", "Controlla la Console");
+                        diagnostic(app, &inst, cause, "assente dall'elenco del loader", Some(file), false);
+                    }
+                    if absent.is_empty() {
+                        format!("{}: tutte le {} mod attive caricate", inst.loader, jars.len())
+                    } else {
+                        format!("{}: MANCANO {} mod", inst.loader, absent.len())
+                    }
                 }
+                None if inst.loader == "forge" => format!("forge: {} mod nella cartella", jars.len()),
                 None => {
                     warn("mod", "il loader non ha stampato l'elenco delle mod");
-                    format!("{}, elenco mod non rilevato", inst.loader)
+                    format!("{}: caricamento delle {} mod NON verificato", inst.loader, jars.len())
                 }
             };
             let state = if window { "Minecraft aperto" } else { "Processo attivo, finestra non ancora rilevata" };
-            let note = if removed > 0 { format!(" · {removed} mod disattivate") } else { String::new() };
-            return Ok(format!("{state} · {mods}{note}"));
+            Ok(format!("{state} · {mods}"))
         }
-        Err("Troppi tentativi di avvio falliti".into())
     };
     attempt()
         .map(|message| with_warnings(&message))
@@ -278,9 +265,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static
 }
 
 #[tauri::command]
-async fn launch_minecraft(app: AppHandle, online: bool, nickname: String, ram: u32) -> Res<String> {
+async fn launch_minecraft(app: AppHandle, online: bool, nickname: String, ram: u32, gui: bool) -> Res<String> {
     blocking(move || {
-        launch(&app, online, nickname, ram)
+        launch(&app, online, nickname, ram, gui)
     })
     .await
 }
@@ -365,7 +352,7 @@ fn main() {
             settings::clear_cache,
             browser::search_mods,
             browser::install_mod,
-            browser::force_install_mod,
+            
             console::read_log,
             console::diagnostic_report,
             console::mail_report,
