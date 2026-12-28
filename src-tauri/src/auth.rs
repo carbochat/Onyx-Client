@@ -115,7 +115,7 @@ fn client_id() -> Res<String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         // La UI riconosce SETUP e mostra la configurazione guidata.
-        .ok_or_else(|| "SETUP".into())
+       .or_else(|_| Ok("f7314163-83ce-4272-921d-ef5157ba3b21".to_string()))
 }
 
 pub fn save_client_id(id: &str) -> Res<()> {
