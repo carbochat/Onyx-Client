@@ -18,8 +18,8 @@ public final class Overlay {
     private static final class Module {
         final String id, name, info;
         final int category;
-        boolean on;
-        int x, y, w, h;
+        boolean on, bgOn = true;
+        int x, y, w, h, bgColor = 0x0B0B0E, bgAlpha = 72, textColor = 0xF4F4F5;
         Module(String id, String name, int category, String info, boolean on, int x, int y) {
             this.id = id; this.name = name; this.category = category; this.info = info; this.on = on; this.x = x; this.y = y;
         }
@@ -45,17 +45,18 @@ public final class Overlay {
     private static final long START = System.currentTimeMillis();
     private static final ArrayDeque<Long> left = new ArrayDeque<>(), right = new ArrayDeque<>();
     private static final float[] press = new float[7];
-    private static boolean open, shiftWas, leftWas, rightWas, grabbedBefore, sprinting, drawing, own, loaded, dead;
-    private static Module dragging;
-    private static int dragX, dragY, frames, fps, font = -1;
+    private static boolean open, hudEditMode, gridOn = true, guidesOn = true, shiftWas, leftWas, rightWas, grabbedBefore, sprinting, drawing, own, loaded, dead;
+    private static Module dragging, inspector, selectedModule;
+    private static int dragX, dragY, frames, fps, font = -1, gridStep = 8, inspectorX, inspectorY, guideX, guideY;
+    private static boolean guideV, guideH;
     private static long second = System.currentTimeMillis();
 
     public static boolean blocked() {
-        return open && !own;
+        return (open || hudEditMode) && !own;
     }
 
     public static float fov(float value) {
-        return !dead && ZOOM.on && !open && Keyboard.isCreated() && Mouse.isGrabbed() && Keyboard.isKeyDown(Keyboard.KEY_C) ? value / zoom : value;
+        return !dead && ZOOM.on && !open && !hudEditMode && Keyboard.isCreated() && Mouse.isGrabbed() && Keyboard.isKeyDown(Keyboard.KEY_C) ? value / zoom : value;
     }
 
     public static float lineWidth(float width) {
@@ -115,23 +116,28 @@ public final class Overlay {
         boolean shift = Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
         if (shift && !shiftWas && (open || Mouse.isGrabbed())) toggle();
         shiftWas = shift;
-        if (!open) return;
+        if (!open && !hudEditMode) return;
         own = true;
         try {
             while (Keyboard.next()) {
-                if (Keyboard.getEventKeyState() && Keyboard.getEventKey() == Keyboard.KEY_ESCAPE) toggle();
+                if (Keyboard.getEventKeyState()) {
+                    int key = Keyboard.getEventKey();
+                    if (key == Keyboard.KEY_ESCAPE) { if (hudEditMode) exitHudEditor(); else toggle(); }
+                    else if (hudEditMode && dragging == null && inspector == null) {
+                        int step = Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT) ? 1 : gridStep;
+                        if (key == Keyboard.KEY_LEFT) moveSelected(-step, 0);
+                        if (key == Keyboard.KEY_RIGHT) moveSelected(step, 0);
+                        if (key == Keyboard.KEY_UP) moveSelected(0, -step);
+                        if (key == Keyboard.KEY_DOWN) moveSelected(0, step);
+                    }
+                }
             }
             while (Mouse.next()) {
                 if (open) mouse(Mouse.getEventX(), Display.getHeight() - Mouse.getEventY(), Mouse.getEventButton(), Mouse.getEventButtonState());
             }
             if (dragging != null) {
-                if (Mouse.isButtonDown(0)) {
-                    dragging.x = clamp((int) (Mouse.getX() / factor()) - dragX, 0, (int) (Display.getWidth() / factor()) - dragging.w);
-                    dragging.y = clamp((int) ((Display.getHeight() - Mouse.getY()) / factor()) - dragY, 0, (int) (Display.getHeight() / factor()) - dragging.h);
-                } else {
-                    dragging = null;
-                    save();
-                }
+                if (Mouse.isButtonDown(0)) updateDrag();
+                else { dragging = null; guideV = guideH = false; save(); }
             }
         } finally {
             own = false;
@@ -140,6 +146,8 @@ public final class Overlay {
 
     private static void toggle() {
         open = !open;
+        hudEditMode = false;
+        inspector = null;
         dragging = null;
         if (open) {
             grabbedBefore = Mouse.isGrabbed();
@@ -178,8 +186,29 @@ public final class Overlay {
 
     private static void mouse(int mx, int my, int button, boolean down) {
         if (!down || button < 0 || button > 1) return;
+        int hx = (int) (mx / factor()), hy = (int) (my / factor());
+        if (hudEditMode) {
+            if (inspector != null) { inspectorClick(mx, my); return; }
+            int px = (int) (mx / ui()), py = (int) (my / ui());
+            if (inside(px, py, 112, 12, 94, 28)) { exitHudEditor(); return; }
+            if (inside(px, py, 214, 12, 76, 28)) { gridStep = gridStep == 4 ? 8 : gridStep == 8 ? 16 : 4; save(); return; }
+            if (inside(px, py, 298, 12, 82, 28)) { gridOn = !gridOn; save(); return; }
+            if (inside(px, py, 388, 12, 90, 28)) { guidesOn = !guidesOn; save(); return; }
+            if (button == 0) {
+                for (Module m : HUD) if (m.on && inside(hx, hy, m.x, m.y, m.w, m.h)) {
+                    selectedModule = m; dragging = m; dragX = hx - m.x; dragY = hy - m.y; return;
+                }
+            } else if (button == 1) {
+                for (Module m : HUD) if (m.on && inside(hx, hy, m.x, m.y, m.w, m.h)) {
+                    selectedModule = m; inspector = m; inspectorX = clamp((int)(mx/ui()), 8, (int)(Display.getWidth()/ui())-210); inspectorY = clamp((int)(my/ui()), 52, (int)(Display.getHeight()/ui())-190); return;
+                }
+            }
+            return;
+        }
         int px = (int) (mx / ui()), py = (int) (my / ui()), x = panelX(), y = panelY();
         if (inside(px, py, x, y, PANEL_W, PANEL_H)) {
+            if (inside(px, py, x + PANEL_W - 112, y + 9, 94, 28)) { enterHudEditor(); return; }
+            if (inspector != null) { inspectorClick(mx, my); return; }
             for (int i = 0; i < TABS.length; i++) {
                 if (inside(px, py, x + 10, y + 56 + i * 34, 110, 30)) tab = i;
             }
@@ -193,8 +222,8 @@ public final class Overlay {
                 List<Module> list = visible();
                 for (int i = 0; i < list.size(); i++) {
                     if (inside(px, py, x + 130 + (i % 2) * (CARD_W + 10), y + 56 + (i / 2) * 50, CARD_W, CARD_H)) {
-                        list.get(i).on = !list.get(i).on;
-                        if (list.get(i) == SPRINT) sprinting = false;
+                        if (button == 1 && contains(HUD, list.get(i))) { selectedModule = list.get(i); inspector = list.get(i); inspectorX = clamp(px, 8, (int)(Display.getWidth()/ui())-210); inspectorY = clamp(py, 52, (int)(Display.getHeight()/ui())-190); }
+                        else { list.get(i).on = !list.get(i).on; if (list.get(i) == SPRINT) sprinting = false; }
                     }
                 }
             }
@@ -202,14 +231,74 @@ public final class Overlay {
             return;
         }
         for (Module m : HUD) {
-            int hx = (int) (mx / factor()), hy = (int) (my / factor());
             if (m.on && button == 0 && inside(hx, hy, m.x, m.y, m.w, m.h)) {
-                dragging = m;
-                dragX = hx - m.x;
-                dragY = hy - m.y;
-                return;
+                dragging = m; dragX = hx - m.x; dragY = hy - m.y; return;
+            }
+            if (m.on && button == 1 && inside(hx, hy, m.x, m.y, m.w, m.h)) {
+                selectedModule = m; inspector = m; inspectorX = clamp(px, 8, (int)(Display.getWidth()/ui())-210); inspectorY = clamp(py, 52, (int)(Display.getHeight()/ui())-190); return;
             }
         }
+    }
+
+    private static boolean contains(Module[] modules, Module target) {
+        for (Module m : modules) if (m == target) return true;
+        return false;
+    }
+
+    private static void enterHudEditor() {
+        open = false; hudEditMode = true; inspector = null; dragging = null;
+        Mouse.setGrabbed(false); save();
+    }
+
+    private static void exitHudEditor() {
+        hudEditMode = false; inspector = null; dragging = null; guideV = guideH = false;
+        save(); Mouse.setGrabbed(grabbedBefore); own = true; Mouse.getDX(); Mouse.getDY(); own = false;
+    }
+
+    private static void moveSelected(int dx, int dy) {
+        if (selectedModule == null) return;
+        selectedModule.x = clamp(selectedModule.x + dx, 0, (int)(Display.getWidth()/factor()) - selectedModule.w);
+        selectedModule.y = clamp(selectedModule.y + dy, 0, (int)(Display.getHeight()/factor()) - selectedModule.h);
+        save();
+    }
+
+    private static int snap(int value) { return Math.round(value / (float)gridStep) * gridStep; }
+
+    private static void updateDrag() {
+        int maxW = (int)(Display.getWidth()/factor()), maxH = (int)(Display.getHeight()/factor());
+        int x = (int)(Mouse.getX()/factor()) - dragX;
+        int y = (int)((Display.getHeight()-Mouse.getY())/factor()) - dragY;
+        if (gridOn) { x = snap(x); y = snap(y); }
+        guideV = guideH = false;
+        if (guidesOn) {
+            int cx = maxW/2, cy = maxH/2;
+            if (Math.abs(x + dragging.w/2 - cx) <= 5) { x = cx - dragging.w/2; guideV = true; guideX = cx; }
+            if (Math.abs(y + dragging.h/2 - cy) <= 5) { y = cy - dragging.h/2; guideH = true; guideY = cy; }
+            for (Module m : HUD) if (m != dragging && m.on) {
+                if (Math.abs(x-m.x)<=5) { x=m.x; guideV=true; guideX=m.x; }
+                if (Math.abs(y-m.y)<=5) { y=m.y; guideH=true; guideY=m.y; }
+                if (Math.abs(x+dragging.w-(m.x+m.w))<=5) { x=m.x+m.w-dragging.w; guideV=true; guideX=m.x+m.w; }
+                if (Math.abs(y+dragging.h-(m.y+m.h))<=5) { y=m.y+m.h-dragging.h; guideH=true; guideY=m.y+m.h; }
+            }
+        }
+        dragging.x = clamp(x, 0, maxW-dragging.w); dragging.y = clamp(y, 0, maxH-dragging.h);
+    }
+
+    private static void inspectorClick(int mx, int my) {
+        int x = inspectorX, y = inspectorY, px = (int)(mx/ui()), py = (int)(my/ui());
+        if (inside(px,py,x+168,y+8,26,22)) { inspector=null; save(); return; }
+        if (inside(px,py,x+12,y+42,180,25)) inspector.bgOn = !inspector.bgOn;
+        else if (inside(px,py,x+12,y+76,180,25)) inspector.bgAlpha = inspector.bgAlpha >= 100 ? 0 : Math.min(100, inspector.bgAlpha+10);
+        else if (inside(px,py,x+12,y+110,180,25)) inspector.bgColor = paletteColor(inspector.bgColor);
+        else if (inside(px,py,x+12,y+144,180,25)) inspector.textColor = paletteColor(inspector.textColor);
+        else if (inside(px,py,x+12,y+178,180,25)) gridOn = !gridOn;
+        save();
+    }
+
+    private static int paletteColor(int current) {
+        int[] palette = {0x0B0B0E,0x17171C,0x20232A,0xFFFFFF,0x00D1FF,0x55D68B,0xFF6464,0xF5C451,0xA78BFA};
+        for (int i=0;i<palette.length;i++) if (palette[i]==current) return palette[(i+1)%palette.length];
+        return palette[0];
     }
 
     private static void change(int setting, int step) {
@@ -254,12 +343,17 @@ public final class Overlay {
             GL11.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, GL11.GL_MODULATE);
             GL11.glEnable(GL11.GL_BLEND);
             GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-            if (open || Mouse.isGrabbed()) {
+            if (open || hudEditMode || Mouse.isGrabbed()) {
                 if (CROSS.on && !open) crosshair(width / 2, height / 2);
                 GL11.glPushMatrix();
                 GL11.glScalef(factor(), factor(), 1);
                 hud();
                 GL11.glPopMatrix();
+            }
+            if (hudEditMode) {
+                rect(0, 0, width, height, 0.025f, 0.03f, 0.045f, 0.30f);
+                GL11.glPushMatrix(); GL11.glScalef(factor(), factor(), 1); drawGrid((int)(width/factor()), (int)(height/factor())); GL11.glPopMatrix();
+                GL11.glPushMatrix(); GL11.glScalef(ui(), ui(), 1); hudEditorBar(); if (inspector != null) inspector(); GL11.glPopMatrix();
             }
             if (open) {
                 rect(0, 0, width, height, 0, 0, 0, 0.45f);
@@ -345,16 +439,17 @@ public final class Overlay {
     private static void box(Module m, String s) {
         m.w = (int) width(s, 13) + 16;
         m.h = 22;
-        round(m.x, m.y, m.w, m.h, 5, 0x0B0B0E, 0.72f);
-        text(s, m.x + 8, m.y + 2, 13, WHITE);
+        if (m.bgOn && m.bgAlpha > 0) round(m.x, m.y, m.w, m.h, 4, m.bgColor, m.bgAlpha / 100f);
+        text(s, m.x + 8, m.y + 2, 13, m.textColor);
     }
 
     private static void key(int index, boolean down, String label, int x, int y, int w) {
         press[index] += ((down ? 1 : 0) - press[index]) * 0.35f;
         float p = press[index];
         int shade = 11 + (int) (p * 220);
-        round(x, y, w, 28, 6, shade << 16 | shade << 8 | (shade + 3), 0.75f);
-        center(label, x + w / 2f, y + 5, 13, p > 0.5f ? 0x09090B : WHITE);
+        if (KEYS.bgOn && KEYS.bgAlpha > 0) round(x, y, w, 28, 5, KEYS.bgColor, KEYS.bgAlpha / 100f);
+        if (p > 0.01f) round(x, y, w, 28, 5, shade << 16 | shade << 8 | (shade + 3), p * 0.55f);
+        center(label, x + w / 2f, y + 5, 13, p > 0.5f ? KEYS.textColor : KEYS.textColor);
     }
 
     private static void hud() {
@@ -383,6 +478,54 @@ public final class Overlay {
         }
     }
 
+    private static void drawGrid(int w, int h) {
+        if (gridOn) {
+            GL11.glColor4f(0.75f, 0.80f, 0.9f, 0.10f);
+            GL11.glBegin(GL11.GL_LINES);
+            for (int gx=0; gx<=w; gx+=gridStep) {
+                float a = gx % (gridStep*4) == 0 ? 0.22f : 0.07f;
+                GL11.glColor4f(0.75f,0.80f,0.9f,a); GL11.glVertex2f(gx,0); GL11.glVertex2f(gx,h);
+            }
+            for (int gy=0; gy<=h; gy+=gridStep) {
+                float a = gy % (gridStep*4) == 0 ? 0.22f : 0.07f;
+                GL11.glColor4f(0.75f,0.80f,0.9f,a); GL11.glVertex2f(0,gy); GL11.glVertex2f(w,gy);
+            }
+            GL11.glEnd();
+        }
+        if (guidesOn) {
+            rect(w/2,0,1,h,0.20f,0.78f,1,0.22f); rect(0,h/2,w,1,0.20f,0.78f,1,0.22f);
+            if (guideV) rect(guideX,0,1,h,0.15f,0.82f,1,0.9f);
+            if (guideH) rect(0,guideY,w,1,0.15f,0.82f,1,0.9f);
+        }
+        for (Module m:HUD) if (m.on) {
+            rect(m.x,m.y,m.w,1,0.25f,0.78f,1,0.8f); rect(m.x,m.y+m.h-1,m.w,1,0.25f,0.78f,1,0.8f);
+            rect(m.x,m.y,1,m.h,0.25f,0.78f,1,0.8f); rect(m.x+m.w-1,m.y,1,m.h,0.25f,0.78f,1,0.8f);
+        }
+    }
+
+    private static void hudEditorBar() {
+        round(10,10,470,34,6,0x111318,0.96f); round(10,10,2,34,1,0x25B9E8,1);
+        text("HUD EDITOR",22,18,13,WHITE);
+        editorButton("DONE",112,12,94); editorButton("GRID "+gridStep,214,12,76);
+        editorButton(gridOn?"GRID ON":"GRID OFF",298,12,82);
+        editorButton(guidesOn?"GUIDES ON":"GUIDES OFF",388,12,90);
+        text("Drag to move  ·  Right click for settings  ·  Shift + arrows: 1px",22,56,11,MUTED);
+    }
+
+    private static void editorButton(String label,int x,int y,int w) {
+        int mx=(int)(Mouse.getX()/ui()), my=(int)((Display.getHeight()-Mouse.getY())/ui());
+        boolean hover=inside(mx,my,x,y,w,28); round(x,y,w,28,5,hover?0x2A3039:0x1B2028,1);
+        center(label,x+w/2f,y+7,10,WHITE);
+    }
+
+    private static void inspector() {
+        int x=inspectorX,y=inspectorY; round(x,y,204,218,7,0x111318,0.98f); round(x,y,204,1,0,0x25B9E8,1);
+        text(inspector.name.toUpperCase(Locale.ROOT),x+12,y+12,12,WHITE); text("×",x+178,y+8,16,MUTED);
+        String[] labels={"BACKGROUND","OPACITY  "+inspector.bgAlpha+"%","BACKGROUND COLOR","TEXT COLOR","GRID SNAP"};
+        for(int i=0;i<labels.length;i++){ int ry=y+42+i*34; round(x+10,ry,184,26,4,0x1B2028,1); text(labels[i],x+18,ry+7,10, i==0&&!inspector.bgOn?MUTED:WHITE); }
+        text("Right click an element to edit",x+12,y+198,9,MUTED);
+    }
+
     private static void crosshair(int cx, int cy) {
         float[] c = COLORS[color];
         rect(cx - cross, cy - 1, cross * 2, 2, c[0], c[1], c[2], 1);
@@ -395,8 +538,9 @@ public final class Overlay {
         round(x, y, PANEL_W, PANEL_H, 12, 0x0E0E11, 0.98f);
         text("ONYX", x + 18, y + 12, 22, WHITE);
         text("Click GUI", x + 22 + width("ONYX", 22) + 8, y + 17, 13, MUTED);
-        String hint = "Right Shift o Esc per chiudere";
-        text(hint, x + PANEL_W - 18 - width(hint, 12), y + 17, 12, MUTED);
+        editorButton("EDIT HUD",x+PANEL_W-112,y+9,94);
+        String hint = "Right Shift / Esc";
+        text(hint, x + PANEL_W - 210 - width(hint, 12), y + 17, 12, MUTED);
         rect(x, y + 46, PANEL_W, 1, 0.14f, 0.14f, 0.17f, 1);
         int mx = (int) (Mouse.getX() / ui()), my = (int) ((Display.getHeight() - Mouse.getY()) / ui());
         for (int i = 0; i < TABS.length; i++) {
@@ -436,7 +580,8 @@ public final class Overlay {
         }
         String mods = System.getProperty("onyx.mods", "");
         int count = mods.isEmpty() ? 0 : mods.split(";").length;
-        text(count + " mod attive nell'istanza  \u00b7  trascina l'HUD per spostarlo", x + 130, y + PANEL_H - 24, 11, MUTED);
+        text(count + " mod attive nell'istanza  \u00b7  right click HUD per impostazioni", x + 130, y + PANEL_H - 24, 11, MUTED);
+        if (inspector != null) inspector();
     }
 
     private static void createFont() {
@@ -491,12 +636,19 @@ public final class Overlay {
             m.on = Boolean.parseBoolean(p.getProperty(m.id, String.valueOf(m.on)));
             m.x = number(p, m.id + ".x", m.x);
             m.y = number(p, m.id + ".y", m.y);
+            m.bgOn = Boolean.parseBoolean(p.getProperty(m.id + ".bgOn", String.valueOf(m.bgOn)));
+            m.bgAlpha = clamp(number(p, m.id + ".bgAlpha", m.bgAlpha), 0, 100);
+            m.bgColor = number(p, m.id + ".bgColor", m.bgColor);
+            m.textColor = number(p, m.id + ".textColor", m.textColor);
         }
         color = clamp(number(p, "color", color), 0, COLORS.length - 1);
         outlineWidth = clamp(number(p, "outlineWidth", outlineWidth), 1, 8);
         zoom = clamp(number(p, "zoom", zoom), 2, 10);
         cross = clamp(number(p, "cross", cross), 2, 20);
         scale = clamp(number(p, "scale", scale), 60, 200);
+        gridStep = number(p, "gridStep", gridStep); if (gridStep != 4 && gridStep != 8 && gridStep != 16) gridStep = 8;
+        gridOn = Boolean.parseBoolean(p.getProperty("gridOn", String.valueOf(gridOn)));
+        guidesOn = Boolean.parseBoolean(p.getProperty("guidesOn", String.valueOf(guidesOn)));
     }
 
     private static int number(Properties p, String key, int fallback) {
@@ -513,12 +665,19 @@ public final class Overlay {
             p.setProperty(m.id, String.valueOf(m.on));
             p.setProperty(m.id + ".x", String.valueOf(m.x));
             p.setProperty(m.id + ".y", String.valueOf(m.y));
+            p.setProperty(m.id + ".bgOn", String.valueOf(m.bgOn));
+            p.setProperty(m.id + ".bgAlpha", String.valueOf(m.bgAlpha));
+            p.setProperty(m.id + ".bgColor", String.valueOf(m.bgColor));
+            p.setProperty(m.id + ".textColor", String.valueOf(m.textColor));
         }
         p.setProperty("color", String.valueOf(color));
         p.setProperty("outlineWidth", String.valueOf(outlineWidth));
         p.setProperty("zoom", String.valueOf(zoom));
         p.setProperty("cross", String.valueOf(cross));
         p.setProperty("scale", String.valueOf(scale));
+        p.setProperty("gridStep", String.valueOf(gridStep));
+        p.setProperty("gridOn", String.valueOf(gridOn));
+        p.setProperty("guidesOn", String.valueOf(guidesOn));
         try (OutputStream out = new FileOutputStream(file())) {
             p.store(out, "Onyx overlay");
         } catch (IOException e) {
