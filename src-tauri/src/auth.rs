@@ -483,4 +483,3 @@ pub fn refresh() -> Res<Session> {
     }
     minecraft(&t, Some(&previous_refresh))
 }
-```[cite: 1, 10]
