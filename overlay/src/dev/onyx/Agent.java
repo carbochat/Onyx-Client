@@ -48,6 +48,23 @@ public final class Agent implements ClassFileTransformer, Opcodes {
                     mv.visitMethodInsn(INVOKESTATIC, HOOK, "fov", "(F)F", false);
                     mv.visitVarInsn(FSTORE, 0);
                 });
+            case "GL11.glVertexPointer(IIILjava/nio/ByteBuffer;)V":
+                return entry(mv, () -> {
+                    for (int i = 0; i < 3; i++) mv.visitVarInsn(ILOAD, i);
+                    mv.visitVarInsn(ALOAD, 3);
+                    mv.visitMethodInsn(INVOKESTATIC, HOOK, "vertexPointer", "(IIILjava/nio/ByteBuffer;)V", false);
+                });
+            case "GL11.glDrawArrays(III)V":
+                return entry(mv, () -> {
+                    Label go = new Label();
+                    for (int i = 0; i < 3; i++) mv.visitVarInsn(ILOAD, i);
+                    mv.visitMethodInsn(INVOKESTATIC, HOOK, "drawArrays", "(III)Z", false);
+                    mv.visitJumpInsn(IFEQ, go);
+                    mv.visitInsn(RETURN);
+                    mv.visitLabel(go);
+                    mv.visitFrame(F_SAME, 0, null, 0, null);
+                    mv.visitInsn(NOP);
+                });
             case "GL11.glLineWidth(F)V":
                 return entry(mv, () -> {
                     mv.visitVarInsn(FLOAD, 0);
