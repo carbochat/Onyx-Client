@@ -39,7 +39,7 @@ fn diagnostic(app: &AppHandle, inst: &instances::Instance, (cause, action): (&st
     );
 }
 
-fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, gui: bool) -> Res<String> {
+fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, gui: bool, boost: bool) -> Res<String> {
     let status = |s: &str| {
         let _ = app.emit("status", s);
     };
@@ -152,6 +152,13 @@ fn launch(app: &AppHandle, online: bool, nickname: String, ram: u32, gui: bool) 
             cmd.envs(settings::env_pairs(&config.env));
             let xmx = if config.xmx_mb > 0 { config.xmx_mb.max(512) } else { ram.clamp(2, 8) * 1024 };
             let xms = if config.xms_mb > 0 { config.xms_mb } else { 1024 }.min(xmx);
+            // G1 con pause brevi: meno scatti durante il gioco. Tutti parametri validi su Java 8.
+            if boost {
+                cmd.args([
+                    "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled", "-XX:MaxGCPauseMillis=50", "-XX:+UnlockExperimentalVMOptions",
+                    "-XX:G1NewSizePercent=20", "-XX:G1ReservePercent=20", "-XX:G1HeapRegionSize=16M", "-XX:+DisableExplicitGC",
+                ]);
+            }
             cmd.args([format!("-Xms{xms}M"), format!("-Xmx{xmx}M")])
             .args(&game.jvm_args)
             .args(settings::split_args(&inst.jvm_flags))
@@ -306,9 +313,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static
 }
 
 #[tauri::command]
-async fn launch_minecraft(app: AppHandle, online: bool, nickname: String, ram: u32, gui: bool) -> Res<String> {
+async fn launch_minecraft(app: AppHandle, online: bool, nickname: String, ram: u32, gui: bool, boost: bool) -> Res<String> {
     blocking(move || {
-        launch(&app, online, nickname, ram, gui)
+        launch(&app, online, nickname, ram, gui, boost)
     })
     .await
 }
@@ -391,6 +398,7 @@ fn main() {
             settings::save_settings,
             settings::storage_info,
             settings::clear_cache,
+            settings::max_fps,
             browser::search_mods,
             browser::install_mod,
             

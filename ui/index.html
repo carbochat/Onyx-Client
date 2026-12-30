@@ -7,48 +7,58 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<aside>
+<svg class="art" viewBox="0 0 1200 760" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#05070c"/><stop offset=".55" stop-color="#14163a"/><stop offset="1" stop-color="#0b3a4a"/></linearGradient>
+    <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset=".35" stop-color="#08090d" stop-opacity="0"/><stop offset="1" stop-color="#08090d"/></linearGradient>
+    <g id="cube"><path d="M30 0 60 17 30 34 0 17Z" fill="#7dd3fc"/><path d="M0 17 30 34V70L0 53Z" fill="#1e3a5f"/><path d="M60 17 30 34V70L60 53Z" fill="#312e81"/></g>
+  </defs>
+  <rect width="1200" height="760" fill="url(#sky)"/>
+  <path d="M430 560h60v-50h60v-60h60v-40h60v50h60v-90h60v-60h60v40h60v70h60v-30h60v50h60v-20h70v400H430Z" fill="#1b1f4b"/>
+  <path d="M300 640h80v-40h70v-50h80v40h60v-70h80v30h70v-60h90v50h60v-40h80v60h70v-30h90v260H300Z" fill="#10142e"/>
+  <use href="#cube" transform="translate(820 110) scale(2.3)"/>
+  <use href="#cube" transform="translate(1040 270) scale(1.2)" opacity=".8"/>
+  <use href="#cube" transform="translate(700 260) scale(.7)" opacity=".6"/>
+  <use href="#cube" transform="translate(960 70) scale(.45)" opacity=".5"/>
+  <rect width="1200" height="760" fill="url(#fade)"/>
+</svg>
+
+<header>
   <div class="brand">
     <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 3 57 18 32 30 7 18Z" fill="#e4e4e7"/><path d="M32 30v31L7 46V18Z" fill="#52525b"/><path d="M32 30 57 18v28L32 61Z" fill="#27272a"/></svg>
-    <div><h1>Onyx</h1><small id="version"></small></div>
+    <h1>ONYX</h1><small id="version"></small>
   </div>
   <nav role="tablist">
     <button role="tab" data-tab="play" aria-selected="true" data-i18n="play">Home</button>
     <button role="tab" data-tab="mods" aria-selected="false" data-i18n="mods">Mod</button>
-    <button role="tab" data-tab="browse" aria-selected="false">Mod Browser</button>
+    <button role="tab" data-tab="browse" aria-selected="false">Browser</button>
     <button role="tab" data-tab="packs" aria-selected="false" data-i18n="packs">Texture</button>
     <button role="tab" data-tab="settings" aria-selected="false" data-i18n="settings">Impostazioni</button>
     <button role="tab" data-tab="console" aria-selected="false">Console</button>
   </nav>
-  <p class="stack" id="stack">Onyx • 1.8.9</p>
-</aside>
+  <button id="account-chip" class="chip" aria-label="Account e opzioni"><span id="chip-name">Noah</span></button>
+</header>
 
 <div class="content">
   <div id="diagnostics" role="alert" hidden></div>
 
   <main id="play-view">
-    <section class="hero">
-      <div>
-        <span class="eyebrow">Legacy Fabric · Forge</span>
-        <h2>Minecraft 1.8.9</h2>
-      </div>
-      <button id="play">GIOCA</button>
-      <div class="track" id="track" hidden><i id="bar"></i></div>
-      <p id="status" role="status">Pronto</p>
-    </section>
-    <div class="grid">
-      <section class="card">
-        <label for="instance">Istanza</label>
-        <select id="instance" class="field"></select>
+    <div class="home">
+      <section class="hero">
+        <h2>1.8.9 PvP</h2>
+        <p class="meta" id="stack">Onyx · 1.8.9 · Java 8</p>
         <div class="row">
-          <select id="clone-java" class="field"><option value="legacy">Legacy Fabric</option><option value="forge">Forge</option></select>
-          <button id="clone" class="small">Nuova istanza</button>
+          <button id="play">GIOCA</button>
+          <button id="options-toggle" class="icon-button" aria-label="Opzioni di avvio" aria-expanded="false">
+            <svg viewBox="0 0 24 24"><path d="M4 7h9m5 0h2M4 17h2m5 0h9" stroke="currentColor" stroke-width="2" fill="none"/><circle cx="15.5" cy="7" r="2.5" stroke="currentColor" stroke-width="2" fill="none"/><circle cx="8.5" cy="17" r="2.5" stroke="currentColor" stroke-width="2" fill="none"/></svg>
+          </button>
         </div>
-        <label class="check"><input type="checkbox" id="gui" checked> Click GUI Onyx (Right Shift)</label>
-        <button id="netcheck" class="small">Controlla firewall</button>
-        <p id="netresult"></p>
+        <div class="track" id="track" hidden><i id="bar"></i></div>
+        <p id="status" role="status">Pronto</p>
       </section>
-      <section class="card">
+
+      <aside id="drawer" class="card" hidden>
+      <section class="stackv">
         <div class="seg">
           <label><input type="radio" name="mode" value="offline" checked>Offline</label>
           <label><input type="radio" name="mode" value="microsoft">Microsoft</label>
@@ -70,14 +80,30 @@
           <div class="row"><button id="go-offline" class="small">Gioca offline</button><button id="retry" class="small">Riprova</button></div>
         </div>
       </section>
-      <section class="card">
+      <section class="stackv">
         <label for="ram">RAM <output id="ramv">4 GB</output></label>
         <input id="ram" type="range" min="2" max="8" value="4">
+        <label class="check"><input type="checkbox" id="boost" checked> Ottimizzazione prestazioni (G1)</label>
+        <button id="maxfps" class="small">Grafica per massimi FPS</button>
+        <label class="check"><input type="checkbox" id="gui" checked> Click GUI Onyx (Right Shift)</label>
+        <button id="netcheck" class="small">Controlla firewall</button>
+        <p id="netresult"></p>
         <div class="row">
           <button id="copy-report" class="small" data-i18n="copy_report">Copia report</button>
           <button id="send-report" class="small" data-i18n="send_report">Invia diagnostica</button>
         </div>
       </section>
+      </aside>
+    </div>
+
+    <div class="shelf">
+      <div id="cards"></div>
+      <div class="new card">
+        <label for="clone-java">Nuova istanza</label>
+        <select id="clone-java" class="field"><option value="legacy">Legacy Fabric</option><option value="forge">Forge</option></select>
+        <button id="clone" class="small">Crea</button>
+        <select id="instance" hidden></select>
+      </div>
     </div>
   </main>
 

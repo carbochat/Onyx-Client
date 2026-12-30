@@ -54,6 +54,7 @@ async function login() {
   } catch (e) {
     if (String(e) === "SETUP") {
       $("setup").hidden = false;
+      drawer(true);
       status("Accesso Microsoft non ancora attivato in questa build");
     } else {
       status(String(e), true);
@@ -93,6 +94,7 @@ listen("device-code", ({ payload: [code, url] }) => {
   strong.textContent = code;
   $("code").replaceChildren(`Browser aperto su ${url}. Il codice è già copiato: se richiesto, incollalo`, strong);
   $("code").hidden = false;
+  drawer(true);
   status("In attesa della conferma nel browser…");
 });
 listen("status", ({ payload }) => status(payload));
@@ -191,6 +193,7 @@ async function play(forceOffline = false) {
       nickname: $("nick").value,
       ram: Number($("ram").value),
       gui: $("gui").checked,
+      boost: $("boost").checked,
     }));
   } catch (e) {
     const text = String(e);
@@ -198,6 +201,7 @@ async function play(forceOffline = false) {
       $("setup").hidden = text !== "AUTH:SETUP";
       $("alert-text").textContent = `Accesso Microsoft non riuscito: ${text === "AUTH:SETUP" ? "da attivare" : text.slice(5)}`;
       $("alert").hidden = false;
+      drawer(true);
       status("Scegli come continuare");
     } else {
       status(text, true);
@@ -256,11 +260,28 @@ listen("diagnostic", ({ payload: { instance, java, cause, action: advice, detail
 // --- Istanze e rete ---
 async function loadInstances() {
   const { active, list } = await invoke("list_instances");
-  $("instance").replaceChildren(
-    ...list.map((i) => new Option(`${i.id} — ${i.nome}`, i.id, false, i.id === active)),
-  );
+  $("instance").replaceChildren(...list.map((i) => new Option(i.id, i.id, false, i.id === active)));
   const current = list.find((i) => i.id === active);
-  $("stack").textContent = `Onyx • 1.8.9 • Java ${current.java_version}`;
+  $("stack").textContent = `Onyx · ${current.nome}`;
+  $("cards").replaceChildren(
+    ...list.map((i) => {
+      const card = document.createElement("button");
+      card.className = `instance ${i.loader === "forge" ? "forge" : ""}`;
+      card.setAttribute("aria-pressed", i.id === active);
+      const title = document.createElement("strong");
+      title.textContent = i.loader === "forge" ? "Forge 1.8.9" : "1.8.9 PvP";
+      const info = document.createElement("small");
+      info.textContent = `${i.id} · Java ${i.java_version}`;
+      card.append(title, info);
+      card.onclick = () =>
+        attempt(async () => {
+          if (busy) return;
+          await invoke("select_instance", { id: i.id });
+          await loadInstances();
+        });
+      return card;
+    }),
+  );
   $("diagnostics").replaceChildren();
   $("diagnostics").hidden = true;
   $("netresult").textContent = "";
@@ -268,12 +289,6 @@ async function loadInstances() {
   $("installed").textContent = "";
   await refresh();
 }
-$("instance").addEventListener("change", () =>
-  attempt(async () => {
-    await invoke("select_instance", { id: $("instance").value });
-    await loadInstances();
-  }),
-);
 $("clone").addEventListener("click", () =>
   attempt(async () => {
     setBusy(true);
@@ -302,3 +317,30 @@ $("open").addEventListener("click", () => attempt(() => invoke("open_folder", { 
 attempt(loadInstances);
 $("gui").checked = localStorage.getItem("gui") !== "off";
 $("gui").addEventListener("change", () => localStorage.setItem("gui", $("gui").checked ? "on" : "off"));
+// --- Pannello opzioni ---
+const drawer = (show) => {
+  $("drawer").hidden = !show;
+  $("options-toggle").setAttribute("aria-expanded", show);
+};
+$("options-toggle").addEventListener("click", () => drawer($("drawer").hidden));
+$("account-chip").addEventListener("click", () => {
+  document.querySelector('[data-tab="play"]').click();
+  drawer(true);
+});
+const chip = async () => {
+  $("chip-name").textContent = online() ? ((await invoke("account")) ?? "Accedi") : $("nick").value || "Offline";
+};
+$("nick").addEventListener("input", () => attempt(chip));
+document.querySelectorAll("[name=mode]").forEach((r) => r.addEventListener("change", () => attempt(chip)));
+attempt(chip);
+document.body.classList.add("home-tab");
+document.addEventListener("tab", ({ detail }) => document.body.classList.toggle("home-tab", detail === "play"));
+
+$("boost").checked = localStorage.getItem("boost") !== "off";
+$("boost").addEventListener("change", () => localStorage.setItem("boost", $("boost").checked ? "on" : "off"));
+$("maxfps").addEventListener("click", () =>
+  attempt(async () => {
+    await invoke("max_fps");
+    status("Grafica impostata per i massimi FPS (copia in options.backup.txt). Vale dal prossimo avvio.");
+  }),
+);

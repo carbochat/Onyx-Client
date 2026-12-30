@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Onyx Client",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "identifier": "com.onyx.client",
   "build": { "frontendDist": "../ui" },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "title": "Onyx Client", "width": 1080, "height": 680, "minWidth": 900, "minHeight": 600, "resizable": true, "center": true }],
+    "windows": [{ "title": "Onyx Client", "width": 1180, "height": 760, "minWidth": 900, "minHeight": 600, "resizable": true, "center": true }],
     "security": { "csp": "default-src 'self'; img-src 'self' https://cdn.modrinth.com; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost" }
   },
   "bundle": {

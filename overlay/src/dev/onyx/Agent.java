@@ -81,8 +81,16 @@ public final class Agent implements ClassFileTransformer, Opcodes {
             case "Mouse.next()Z":
                 return block(mv, IRETURN);
             case "Mouse.getDX()I":
+                return block(result(mv, "mouseX"), IRETURN);
             case "Mouse.getDY()I":
-                return block(mv, IRETURN);
+                return block(result(mv, "mouseY"), IRETURN);
+            case "GL11.glTexEnv(IILjava/nio/FloatBuffer;)V":
+                return entry(mv, () -> {
+                    mv.visitVarInsn(ILOAD, 0);
+                    mv.visitVarInsn(ILOAD, 1);
+                    mv.visitVarInsn(ALOAD, 2);
+                    mv.visitMethodInsn(INVOKESTATIC, HOOK, "texEnv", "(IILjava/nio/FloatBuffer;)V", false);
+                });
             case "Keyboard.getEventKeyState()Z":
                 return new MethodVisitor(ASM5, mv) {
                     @Override
@@ -94,6 +102,17 @@ public final class Agent implements ClassFileTransformer, Opcodes {
             default:
                 return mv;
         }
+    }
+
+    /** Passa il valore restituito attraverso un metodo dell'overlay. */
+    private static MethodVisitor result(MethodVisitor mv, final String hook) {
+        return new MethodVisitor(ASM5, mv) {
+            @Override
+            public void visitInsn(int opcode) {
+                if (opcode == IRETURN) super.visitMethodInsn(INVOKESTATIC, HOOK, hook, "(I)I", false);
+                super.visitInsn(opcode);
+            }
+        };
     }
 
     private static MethodVisitor entry(MethodVisitor mv, final Runnable code) {

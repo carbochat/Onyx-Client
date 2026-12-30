@@ -130,8 +130,42 @@ pub fn clear_cache() -> Res<()> {
     Ok(())
 }
 
+const FPS_OPTIONS: [(&str, &str); 11] = [
+    ("fancyGraphics", "false"), ("renderDistance", "8"), ("ao", "0"), ("renderClouds", "false"), ("particles", "2"),
+    ("enableVsync", "false"), ("maxFps", "260"), ("useVbo", "true"), ("fboEnable", "true"), ("mipmapLevels", "0"),
+    ("entityShadows", "false"),
+];
+
+/// Cambia solo le voci grafiche, lasciando tasti, audio e resto com'erano.
+fn tune(text: &str) -> String {
+    let mut lines: Vec<String> = text
+        .lines()
+        .filter(|l| !FPS_OPTIONS.iter().any(|(k, _)| l.split(':').next() == Some(k)))
+        .map(String::from)
+        .collect();
+    lines.extend(FPS_OPTIONS.iter().map(|(k, v)| format!("{k}:{v}")));
+    lines.join("\n") + "\n"
+}
+
+#[tauri::command]
+pub fn max_fps() -> Res<()> {
+    let path = crate::instances::dir()?.join("options.txt");
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    if path.exists() {
+        let backup = path.with_file_name("options.backup.txt");
+        fs::write(&backup, &text).map_err(|e| err("Impossibile salvare la copia", &backup, e))?;
+    }
+    fs::write(&path, tune(&text)).map_err(|e| err("Impossibile scrivere", &path, e))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tune_keeps_other_options() {
+        let out = super::tune("key_key.jump:57\nmaxFps:30\n");
+        assert!(out.contains("key_key.jump:57") && out.contains("maxFps:260") && !out.contains("maxFps:30"));
+    }
+
     #[test]
     fn args() {
         assert_eq!(super::split_args(r#"-Da=1  "-Db=x y" """#), ["-Da=1", "-Db=x y", ""]);

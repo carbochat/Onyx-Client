@@ -57,14 +57,26 @@ public final class Overlay {
     private static final Module BRIGHT = new Module("fullbright", "Fullbright", "Luce al massimo", FEATURE, 3, false, 0, 0, 0);
     private static final Module OUTLINE = new Module("outline", "Contorno blocco", "Colore e spessore", FEATURE, 3, false, 0, 0, 0);
     // Elementi disegnati da Minecraft: con i valori predefiniti sono identici all'originale.
-    private static final Module CHAT = new Module("chat", "Chat", "Sfondo dei messaggi", GAME, 4, true, 4, 0, 50);
-    private static final Module SIDEBAR = new Module("sidebar", "Classifica a destra", "Sfondo scoreboard", GAME, 4, true, 0, 0, 31);
-    private static final Module TABLIST = new Module("tablist", "Lista giocatori", "Sfondo del tasto Tab", GAME, 4, true, 0, 0, 50);
-    private static final Module[] ALL = {KEYS, CPS, FPS, CLOCK, SESSION, MEMORY, CROSS, ZOOM, SPRINT, BRIGHT, OUTLINE, CHAT, SIDEBAR, TABLIST};
+    private static final Module HIT = new Module("hitcolor", "Colore colpo", "Tinta quando colpisci", FEATURE, 2, false, 0, 0, 0);
+    private static final Module SNEAK = new Module("togglesneak", "ToggleSneak", "Shift sinistro", FEATURE, 2, false, 0, 0, 0);
+    private static final Module WATCH = new Module("stopwatch", "Cronometro", "F8 avvia e azzera", HUD, 4, false, 120, 86, 72);
+    private static final Module DATE = new Module("date", "Data", "Giorno e mese", HUD, 4, false, 120, 112, 72);
+    private static final Module SAVER = new Module("saver", "Risparmio background", "15 FPS se non in primo piano", FEATURE, 4, true, 0, 0, 0);
+    private static final Module CHAT = new Module("chat", "Chat", "Sfondo dei messaggi", GAME, 5, true, 4, 0, 50);
+    private static final Module SIDEBAR = new Module("sidebar", "Classifica a destra", "Sfondo scoreboard", GAME, 5, true, 0, 0, 31);
+    private static final Module TABLIST = new Module("tablist", "Lista giocatori", "Sfondo del tasto Tab", GAME, 5, true, 0, 0, 50);
+    private static final Module[] ALL = {KEYS, CPS, FPS, CLOCK, SESSION, MEMORY, CROSS, ZOOM, SPRINT, BRIGHT, OUTLINE, HIT, SNEAK, WATCH, DATE, SAVER, CHAT, SIDEBAR, TABLIST};
 
     private static final int[] PALETTE = {0x000000, 0x0B0B0E, 0x3F3F46, 0xF4F4F5, 0x00E5FF, 0x4ADE80, 0xF87171, 0xFACC15, 0x60A5FA, 0xC084FC};
     private static final float[][] COLORS = {{1, 1, 1}, {0, 0.9f, 1}, {0.3f, 1, 0.4f}, {1, 0.3f, 0.3f}, {1, 0.85f, 0.2f}, {0.75f, 0.5f, 1}};
     private static final int ACCENT = 0x00C2E0, WHITE = 0xF4F4F5, MUTED = 0x8B8B94;
+    private static int hitColor = 1, crossStyle, scroll;
+    private static long watchStart, lastToggle;
+    private static boolean sneaking, watchWas;
+    private static float zoomNow = 1, restX, restY;
+    // Buffer riusati: allocarne a ogni disegno costa memoria e microscatti.
+    private static final FloatBuffer CURRENT = BufferUtils.createFloatBuffer(16), MODEL = BufferUtils.createFloatBuffer(16), PROJ = BufferUtils.createFloatBuffer(16);
+    private static final SimpleDateFormat CLOCK_FORMAT = new SimpleDateFormat("HH:mm"), DATE_FORMAT = new SimpleDateFormat("dd/MM/yyyy");
     private static int color = 1, outlineWidth = 3, zoom = 4, cross = 6, scale = 100, gridStep = 8;
     private static boolean gridOn = true, guidesOn = true;
 
@@ -90,13 +102,39 @@ public final class Overlay {
 
     public static float fov(float value) {
         inWorld = true;
-        return !dead && ZOOM.on && !open && !edit && Keyboard.isCreated() && Mouse.isGrabbed() && Keyboard.isKeyDown(Keyboard.KEY_C)
-                ? value / zoom : value;
+        return value / zoomNow;
+    }
+
+    /** Sensibilità ridotta mentre si usa lo zoom, senza perdere i decimali. */
+    public static int mouseX(int delta) {
+        if (zoomNow <= 1.01f) return delta;
+        restX += delta / zoomNow;
+        int out = (int) restX;
+        restX -= out;
+        return out;
+    }
+
+    public static int mouseY(int delta) {
+        if (zoomNow <= 1.01f) return delta;
+        restY += delta / zoomNow;
+        int out = (int) restY;
+        restY -= out;
+        return out;
+    }
+
+    /** Minecraft tinge le entità colpite con (1, 0, 0, 0.3). */
+    public static void texEnv(int target, int name, FloatBuffer values) {
+        if (dead || drawing || !HIT.on || target != GL11.GL_TEXTURE_ENV || name != GL11.GL_TEXTURE_ENV_COLOR || values == null) return;
+        int at = values.position();
+        if (values.remaining() < 4 || values.get(at) != 1 || values.get(at + 1) != 0 || values.get(at + 2) != 0
+                || Math.abs(values.get(at + 3) - 0.3f) > 0.001f) return;
+        float[] rgb = COLORS[hitColor];
+        values.put(at, rgb[0]).put(at + 1, rgb[1]).put(at + 2, rgb[2]).put(at + 3, 0.45f);
     }
 
     public static float lineWidth(float width) {
         if (dead || drawing || !OUTLINE.on || width != 2.0f) return width;
-        FloatBuffer c = BufferUtils.createFloatBuffer(16);
+        FloatBuffer c = CURRENT;
         GL11.glGetFloat(GL11.GL_CURRENT_COLOR, c);
         if (c.get(0) != 0 || c.get(1) != 0 || c.get(2) != 0 || Math.abs(c.get(3) - 0.4f) > 0.01f) return width;
         float[] rgb = COLORS[color];
@@ -111,9 +149,20 @@ public final class Overlay {
     }
 
     public static boolean keyState(boolean state) {
-        if (dead || own || !SPRINT.on || Keyboard.getEventKey() != Keyboard.KEY_LCONTROL || !Mouse.isGrabbed()) return state;
-        if (state && !Keyboard.isRepeatEvent()) sprinting = !sprinting;
-        return sprinting;
+        if (dead || own || !Mouse.isGrabbed()) return state;
+        int key = Keyboard.getEventKey();
+        // Il gioco legge lo stesso evento più volte: l'interruttore deve scattare una volta sola.
+        boolean press = state && !Keyboard.isRepeatEvent() && Keyboard.getEventNanoseconds() != lastToggle;
+        if (press && (key == Keyboard.KEY_LCONTROL || key == Keyboard.KEY_LSHIFT)) lastToggle = Keyboard.getEventNanoseconds();
+        if (SPRINT.on && key == Keyboard.KEY_LCONTROL) {
+            if (press) sprinting = !sprinting;
+            return sprinting;
+        }
+        if (SNEAK.on && key == Keyboard.KEY_LSHIFT) {
+            if (press) sneaking = !sneaking;
+            return sneaking;
+        }
+        return state;
     }
 
     public static void vertexPointer(int size, int type, int stride, ByteBuffer buffer) {
@@ -138,7 +187,7 @@ public final class Overlay {
     private static boolean gameRect(int first) {
         if (vertexType != GL11.GL_FLOAT || vertexSize < 2 || GL11.glIsEnabled(GL11.GL_TEXTURE_2D)
                 || GL11.glIsEnabled(GL11.GL_COLOR_ARRAY)) return false;
-        FloatBuffer c = BufferUtils.createFloatBuffer(16), m = BufferUtils.createFloatBuffer(16), p = BufferUtils.createFloatBuffer(16);
+        FloatBuffer c = CURRENT, m = MODEL, p = PROJ;
         GL11.glGetFloat(GL11.GL_CURRENT_COLOR, c);
         float r = c.get(0), g = c.get(1), b = c.get(2), a = c.get(3);
         boolean black = r == 0 && g == 0 && b == 0;
@@ -215,6 +264,8 @@ public final class Overlay {
             seen.putAll(current);
             current.clear();
             inWorld = false;
+            // Fuori primo piano il gioco non ha bisogno di centinaia di FPS.
+            if (SAVER.on && !Display.isActive()) Thread.sleep(60);
         } catch (Throwable t) {
             dead = true;
             open = edit = false;
@@ -239,7 +290,12 @@ public final class Overlay {
     private static String value(Module m) {
         if (m == FPS) return "FPS " + fps;
         if (m == CPS) return "CPS " + left.size() + " | " + right.size();
-        if (m == CLOCK) return new SimpleDateFormat("HH:mm").format(new Date());
+        if (m == CLOCK) return CLOCK_FORMAT.format(new Date());
+        if (m == DATE) return DATE_FORMAT.format(new Date());
+        if (m == WATCH) {
+            long t = watchStart == 0 ? 0 : System.currentTimeMillis() - watchStart;
+            return String.format("%02d:%02d.%d", t / 60000, t / 1000 % 60, t / 100 % 10);
+        }
         if (m == SESSION) {
             long s = (System.currentTimeMillis() - START) / 1000;
             return String.format("%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
@@ -289,6 +345,13 @@ public final class Overlay {
         while (!left.isEmpty() && now - left.peek() > 1000) left.poll();
         while (!right.isEmpty() && now - right.peek() > 1000) right.poll();
 
+        boolean zooming = ZOOM.on && !open && !edit && Mouse.isGrabbed() && Keyboard.isKeyDown(Keyboard.KEY_C);
+        zoomNow += ((zooming ? zoom : 1) - zoomNow) * 0.35f;
+        if (!zooming && zoomNow < 1.02f) zoomNow = 1;
+        boolean watchKey = WATCH.on && Mouse.isGrabbed() && Keyboard.isKeyDown(Keyboard.KEY_F8);
+        if (watchKey && !watchWas) watchStart = watchStart == 0 ? now : 0;
+        watchWas = watchKey;
+
         boolean shift = Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
         // Nell'editor Shift serve per il micro-spostamento.
         if (shift && !shiftWas && !edit && (open || Mouse.isGrabbed())) toggle();
@@ -301,6 +364,8 @@ public final class Overlay {
             }
             while (Mouse.next()) {
                 int button = Mouse.getEventButton();
+                int wheel = Mouse.getEventDWheel();
+                if (open && wheel != 0 && tab != GENERAL) scroll = clamp(scroll + (wheel < 0 ? 1 : -1), 0, maxScroll());
                 if ((open || edit) && button >= 0 && button <= 1 && Mouse.getEventButtonState()) {
                     click(Mouse.getEventX(), Display.getHeight() - Mouse.getEventY(), button);
                 }
@@ -397,8 +462,8 @@ public final class Overlay {
         }
     }
 
-    private static final int PANEL_W = 600, PANEL_H = 392, CARD_W = 218, CARD_H = 40, INSPECT_W = 214;
-    private static final String[] TABS = {"Tutti", "HUD", "PvP", "Visuale", "Gioco", "Generale"};
+    private static final int PANEL_W = 600, PANEL_H = 392, ROWS = 6, GENERAL = 6, CARD_W = 218, CARD_H = 40, INSPECT_W = 214;
+    private static final String[] TABS = {"Tutti", "HUD", "PvP", "Visuale", "QoL", "Gioco", "Generale"};
     private static final String[] BAR = {"Menu", "Griglia", "Passo", "Guide", "Reset posizioni"};
     private static final int[] BAR_W = {70, 92, 74, 84, 118};
 
@@ -409,6 +474,17 @@ public final class Overlay {
         List<Module> list = new ArrayList<>();
         for (Module m : ALL) if (tab == 0 || m.category == tab) list.add(m);
         return list;
+    }
+
+    private static int maxScroll() {
+        return Math.max(0, (visible().size() + 1) / 2 - ROWS);
+    }
+
+    /** Solo le card della pagina corrente. */
+    private static List<Module> page() {
+        List<Module> list = visible();
+        int from = Math.min(scroll, maxScroll()) * 2;
+        return list.subList(from, Math.min(list.size(), from + ROWS * 2));
     }
 
     private static void inspect(Module m, float px, float py) {
@@ -446,16 +522,19 @@ public final class Overlay {
             return;
         }
         for (int i = 0; i < TABS.length; i++) {
-            if (inside(px, py, x + 10, y + 58 + i * 32, 118, 28)) tab = i;
+            if (inside(px, py, x + 10, y + 58 + i * 32, 118, 28)) {
+                tab = i;
+                scroll = 0;
+            }
         }
-        if (tab == 5) {
-            for (int i = 0; i < 5; i++) {
-                float row = y + 58 + i * 46;
+        if (tab == GENERAL) {
+            for (int i = 0; i < 7; i++) {
+                float row = y + 58 + i * 42;
                 if (inside(px, py, x + 470, row + 8, 24, 24)) general(i, -1);
                 if (inside(px, py, x + 558, row + 8, 24, 24)) general(i, 1);
             }
         } else {
-            List<Module> list = visible();
+            List<Module> list = page();
             for (int i = 0; i < list.size(); i++) {
                 Module m = list.get(i);
                 if (!inside(px, py, x + 138 + (i % 2) * (CARD_W + 8), y + 58 + (i / 2) * 44, CARD_W, CARD_H)) continue;
@@ -463,6 +542,7 @@ public final class Overlay {
                 else {
                     m.on = !m.on;
                     if (m == SPRINT) sprinting = false;
+                    if (m == SNEAK) sneaking = false;
                 }
             }
         }
@@ -510,7 +590,9 @@ public final class Overlay {
             case 1: zoom = clamp(zoom + step, 2, 10); break;
             case 2: cross = clamp(cross + step, 2, 20); break;
             case 3: outlineWidth = clamp(outlineWidth + step, 1, 8); break;
-            default: color = (color + step + COLORS.length) % COLORS.length; break;
+            case 4: color = (color + step + COLORS.length) % COLORS.length; break;
+            case 5: hitColor = (hitColor + step + COLORS.length) % COLORS.length; break;
+            default: crossStyle = (crossStyle + step + 4) % 4; break;
         }
     }
 
@@ -686,13 +768,20 @@ public final class Overlay {
         GL11.glEnd();
     }
 
+    private static final float[] COS = new float[24], SIN = new float[24];
+    static {
+        for (int i = 0; i < 24; i++) {
+            COS[i] = (float) Math.cos(Math.toRadians(i * 15));
+            SIN[i] = (float) Math.sin(Math.toRadians(i * 15));
+        }
+    }
+
     private static void path(float x, float y, float w, float h, float radius) {
         float r = Math.max(0, Math.min(radius, Math.min(w, h) / 2));
         float[][] corners = {{x + w - r, y + r, 270}, {x + w - r, y + h - r, 0}, {x + r, y + h - r, 90}, {x + r, y + r, 180}};
         for (float[] c : corners) {
-            for (int a = 0; a <= 90; a += 15) {
-                double angle = Math.toRadians(c[2] + a);
-                GL11.glVertex2f(c[0] + (float) Math.cos(angle) * r, c[1] + (float) Math.sin(angle) * r);
+            for (int a = (int) c[2] / 15, end = a + 6; a <= end; a++) {
+                GL11.glVertex2f(c[0] + COS[a % 24] * r, c[1] + SIN[a % 24] * r);
             }
         }
     }
@@ -752,8 +841,21 @@ public final class Overlay {
 
     private static void crosshair(int cx, int cy) {
         float[] c = COLORS[color];
-        rect(cx - cross, cy - 1, cross * 2, 2, c[0], c[1], c[2], 1);
-        rect(cx - 1, cy - cross, 2, cross * 2, c[0], c[1], c[2], 1);
+        if (crossStyle == 2) {
+            round(cx - cross / 2f, cy - cross / 2f, cross, cross, cross / 2f, rgb(c), 1);
+        } else if (crossStyle == 3) {
+            border(cx - cross, cy - cross, cross * 2, cross * 2, cross, 2, rgb(c));
+        } else {
+            float gap = crossStyle == 1 ? 3 : 0;
+            rect(cx - gap - cross, cy - 1, cross, 2, c[0], c[1], c[2], 1);
+            rect(cx + gap, cy - 1, cross, 2, c[0], c[1], c[2], 1);
+            rect(cx - 1, cy - gap - cross, 2, cross, c[0], c[1], c[2], 1);
+            rect(cx - 1, cy + gap, 2, cross, c[0], c[1], c[2], 1);
+        }
+    }
+
+    private static int rgb(float[] c) {
+        return (int) (c[0] * 255) << 16 | (int) (c[1] * 255) << 8 | (int) (c[2] * 255);
     }
 
     private static void grid() {
@@ -830,21 +932,23 @@ public final class Overlay {
             if (i == tab) round(x + 10, ty + 6, 3, 16, 1.5f, ACCENT, 1);
             text(TABS[i], x + 22, ty + 5, 13, i == tab ? WHITE : MUTED);
         }
-        if (tab == 5) {
-            String[] names = {"Scala di tutto l'HUD", "Ingrandimento zoom", "Dimensione mirino", "Spessore contorno", "Colore contorno e mirino"};
-            String[] values = {scale + "%", zoom + "x", String.valueOf(cross), String.valueOf(outlineWidth), ""};
-            for (int i = 0; i < 5; i++) {
-                float row = y + 58 + i * 46;
-                round(x + 138, row, 450, 40, 8, 0x16161B, 1);
+        if (tab == GENERAL) {
+            String[] names = {"Scala di tutto l'HUD", "Ingrandimento zoom", "Dimensione mirino", "Spessore contorno",
+                    "Colore contorno e mirino", "Colore del colpo", "Forma mirino"};
+            String[] values = {scale + "%", zoom + "x", String.valueOf(cross), String.valueOf(outlineWidth), "", "",
+                    new String[] {"Croce", "Aperta", "Punto", "Cerchio"}[crossStyle]};
+            for (int i = 0; i < 7; i++) {
+                float row = y + 58 + i * 42;
+                round(x + 138, row, 450, 38, 8, 0x16161B, 1);
                 text(names[i], x + 150, row + 11, 13, WHITE);
                 button(x + 470, row + 8, 24, 24, "-", false);
                 button(x + 558, row + 8, 24, 24, "+", false);
-                float[] c = COLORS[color];
-                if (i == 4) rect(x + 516, row + 12, 20, 16, c[0], c[1], c[2], 1);
+                float[] c = COLORS[i == 5 ? hitColor : color];
+                if (i == 4 || i == 5) rect(x + 516, row + 12, 20, 16, c[0], c[1], c[2], 1);
                 else center(values[i], x + 526, row + 11, 13, WHITE);
             }
         } else {
-            List<Module> list = visible();
+            List<Module> list = page();
             for (int i = 0; i < list.size(); i++) {
                 Module m = list.get(i);
                 float cx = x + 138 + (i % 2) * (CARD_W + 8), cy = y + 58 + (i / 2) * 44;
@@ -857,7 +961,12 @@ public final class Overlay {
                 pill(cx + CARD_W - 40, cy + 12, m.on);
             }
         }
-        String hint = tab == 4 ? "Click destro: sfondo, colore e opacità" : "Click: attiva/disattiva · Click destro: personalizza";
+        if (tab != GENERAL && maxScroll() > 0) {
+            float track = ROWS * 44 - 4, thumb = track * ROWS / (ROWS + maxScroll());
+            round(x + PANEL_W - 7, y + 58, 3, track, 1.5f, 0x22222A, 1);
+            round(x + PANEL_W - 7, y + 58 + (track - thumb) * Math.min(scroll, maxScroll()) / maxScroll(), 3, thumb, 1.5f, ACCENT, 1);
+        }
+        String hint = tab == 5 ? "Click destro: sfondo, colore e opacità" : "Click: attiva/disattiva · Click destro: personalizza";
         text(hint, x + 138, y + PANEL_H - 22, 11, MUTED);
     }
 
@@ -978,6 +1087,8 @@ public final class Overlay {
         zoom = number(p, "zoom", zoom, 2, 10);
         cross = number(p, "cross", cross, 2, 20);
         scale = number(p, "scale", scale, 60, 200);
+        hitColor = number(p, "hitColor", hitColor, 0, COLORS.length - 1);
+        crossStyle = number(p, "crossStyle", crossStyle, 0, 3);
         gridStep = number(p, "gridStep", gridStep, 4, 16);
         gridStep = gridStep < 6 ? 4 : gridStep < 12 ? 8 : 16;
         gridOn = flag(p, "gridOn", gridOn);
@@ -1002,8 +1113,8 @@ public final class Overlay {
             p.setProperty(k + "borderWidth", String.valueOf(m.borderWidth));
             p.setProperty(k + "modScale", String.valueOf(m.modScale));
         }
-        int[] values = {color, outlineWidth, zoom, cross, scale, gridStep};
-        String[] keys = {"color", "outlineWidth", "zoom", "cross", "scale", "gridStep"};
+        int[] values = {color, outlineWidth, zoom, cross, scale, gridStep, hitColor, crossStyle};
+        String[] keys = {"color", "outlineWidth", "zoom", "cross", "scale", "gridStep", "hitColor", "crossStyle"};
         for (int i = 0; i < keys.length; i++) p.setProperty(keys[i], String.valueOf(values[i]));
         p.setProperty("gridOn", String.valueOf(gridOn));
         p.setProperty("guidesOn", String.valueOf(guidesOn));
