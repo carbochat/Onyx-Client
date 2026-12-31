@@ -251,7 +251,7 @@ pub fn device_login(show: impl Fn(&str, &str)) -> Res<String> {
     show(&field(&d, "/user_code")?, &url);
     copy_to_clipboard(&field(&d, "/user_code")?);
     // `otc` precompila il codice nella pagina Microsoft.
-    open_browser(&format!("{url}?otc={}", field(&d, "/user_code")?));
+    open_browser(&url);
 
     let mut wait = d["interval"].as_u64().unwrap_or(5);
     let end = Instant::now() + Duration::from_secs(d["expires_in"].as_u64().unwrap_or(900));
